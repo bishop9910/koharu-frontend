@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
+import { PhLockSimple, PhSpinnerGap, PhUser } from '@phosphor-icons/vue'
 import AuthLayout from '@/components/layout/AuthLayout.vue'
 import { getPublicKey, login } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 import { useUserStore } from '@/stores/user'
 import { encryptPassword } from '@/utils/crypto'
-import { getErrorMessage } from '@/utils/format'
+import { getErrorMessage, getErrorStatus } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
@@ -15,28 +16,48 @@ const message = useMessage()
 const authStore = useAuthStore()
 const userStore = useUserStore()
 
-const username = ref('')
+const username = ref(
+  typeof route.query.username === 'string' ? route.query.username : ''
+)
 const password = ref('')
 const loading = ref(false)
+const cooldown = ref(0)
+const errorText = ref('')
+
+let timer: ReturnType<typeof setInterval> | null = null
+
+function startCooldown(seconds: number) {
+  cooldown.value = Math.max(0, Math.ceil(seconds))
+  if (timer) clearInterval(timer)
+  if (cooldown.value <= 0) return
+  timer = setInterval(() => {
+    cooldown.value = Math.max(0, cooldown.value - 1)
+    if (cooldown.value === 0 && timer) {
+      clearInterval(timer)
+      timer = null
+    }
+  }, 1000)
+}
 
 function validate() {
+  errorText.value = ''
   if (!username.value.trim()) {
-    message.warning('请输入账号')
+    errorText.value = '请输入账号'
     return false
   }
   if (username.value.trim().length < 2 || username.value.trim().length > 50) {
-    message.warning('账号长度为 2 到 50 个字符')
+    errorText.value = '账号长度为 2 到 50 个字符'
     return false
   }
   if (password.value.length < 6 || password.value.length > 100) {
-    message.warning('密码长度为 6 到 100 个字符')
+    errorText.value = '密码长度为 6 到 100 个字符'
     return false
   }
   return true
 }
 
 async function handleSubmit() {
-  if (loading.value || !validate()) return
+  if (loading.value || cooldown.value > 0 || !validate()) return
   loading.value = true
 
   try {
@@ -58,56 +79,86 @@ async function handleSubmit() {
     const target =
       typeof redirect === 'string' && redirect.startsWith('/') && !redirect.startsWith('//')
         ? redirect
-        : '/home/albums'
-    await router.replace(target)
+        : '/gallery'
     message.success('登录成功')
-  } catch (error) {
-    message.error(getErrorMessage(error, '登录失败，请检查账号和密码'))
+    await router.replace(target)
+  } catch (err) {
+    if (getErrorStatus(err) === 401) {
+      errorText.value = '账号或密码错误'
+    } else {
+      errorText.value = getErrorMessage(err, '登录失败，请稍后重试')
+    }
+    const body = (err as { body?: { retryAfterMs?: number } }).body
+    if (getErrorStatus(err) === 429 && body?.retryAfterMs) {
+      startCooldown(body.retryAfterMs / 1000)
+    }
   } finally {
     loading.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  if (timer) clearInterval(timer)
+})
 </script>
 
 <template>
-  <AuthLayout title="欢迎登录" subtitle="使用账号密码登录 Koharu">
-    <n-form label-placement="left" label-width="0" @submit.prevent="handleSubmit">
-      <n-form-item path="username">
-        <n-input v-model:value="username" placeholder="请输入账号" size="large" :maxlength="50">
+  <AuthLayout title="欢迎回来" subtitle="使用账号密码登录 Koharu，继续整理你的摄影档案。">
+    <form class="space-y-3" @submit.prevent="handleSubmit">
+      <div>
+        <label class="field-label" for="login-username">账号</label>
+        <n-input
+          id="login-username"
+          v-model:value="username"
+          placeholder="用户名或邮箱"
+          size="large"
+          :maxlength="50"
+          class="mt-1"
+        >
           <template #prefix>
-            <svg class="size-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0" />
-            </svg>
+            <PhUser :size="16" class="text-muted" />
           </template>
         </n-input>
-      </n-form-item>
+      </div>
 
-      <n-form-item path="password">
+      <div>
+        <label class="field-label" for="login-password">密码</label>
         <n-input
+          id="login-password"
           v-model:value="password"
           type="password"
           show-password-on="click"
           placeholder="请输入密码"
           size="large"
           :maxlength="100"
+          class="mt-1"
           @keyup.enter="handleSubmit"
         >
           <template #prefix>
-            <svg class="size-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
-            </svg>
+            <PhLockSimple :size="16" class="text-muted" />
           </template>
         </n-input>
-      </n-form-item>
+      </div>
 
-      <n-button type="primary" block strong size="large" :loading="loading" class="mt-4" @click="handleSubmit">
-        登 录
-      </n-button>
-    </n-form>
+      <p v-if="errorText" class="rounded-lg border border-danger/25 bg-danger-soft/50 px-3 py-2 text-[11px] leading-5 text-danger">
+        {{ errorText }}
+        <span v-if="cooldown > 0">（{{ cooldown }} 秒后可重试）</span>
+      </p>
+
+      <button
+        type="submit"
+        class="btn btn-accent btn-lg w-full"
+        :disabled="loading || cooldown > 0"
+        @click.prevent="handleSubmit"
+      >
+        <PhSpinnerGap v-if="loading" :size="15" class="animate-spin" />
+        {{ cooldown > 0 ? `请等待 ${cooldown}s` : '登录' }}
+      </button>
+    </form>
 
     <template #footer>
       还没有账号？
-      <RouterLink to="/register" class="font-medium text-primary hover:underline">立即注册</RouterLink>
+      <RouterLink to="/register" class="font-medium text-accent hover:underline">创建账号</RouterLink>
     </template>
   </AuthLayout>
 </template>

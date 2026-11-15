@@ -1,13 +1,15 @@
 import { piniaTokenProvider } from '@/utils/token-provider'
 import { API_BASE_URL } from '@/utils/env'
 
-export function imageThumbnailUrl(imageId: string): string {
-  return `${API_BASE_URL}/images/${imageId}/thumbnail`
+export function imageThumbnailUrl(imageId: string, version?: string | number): string {
+  const query = version ? `?v=${encodeURIComponent(String(version))}` : ''
+  return `${API_BASE_URL}/images/${imageId}/thumbnail${query}`
 }
 
-export function avatarImageUrl(userId: string, pending = false): string {
+export function avatarImageUrl(userId: string, pending = false, version?: string | number): string {
   const suffix = pending ? '/pending/image' : '/image'
-  return `${API_BASE_URL}/avatars/${userId}${suffix}`
+  const query = version ? `?v=${encodeURIComponent(String(version))}` : ''
+  return `${API_BASE_URL}/avatars/${userId}${suffix}${query}`
 }
 
 /**
@@ -18,4 +20,8 @@ export function withAccessToken(url: string): string {
   if (!accessToken || url.includes('access_token=')) return url
   const separator = url.includes('?') ? '&' : '?'
   return `${url}${separator}access_token=${encodeURIComponent(accessToken)}`
+}
+
+export function imagePreviewUrl(imageId: string, version?: string | number): string {
+  return withAccessToken(imageThumbnailUrl(imageId, version))
 }

@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
+import { PhCheck, PhLockSimple, PhSpinnerGap } from '@phosphor-icons/vue'
 import { createAlbum, updateAlbum } from '@/api/albums'
 import { getTags } from '@/api/tags'
 import type { AlbumDetail, AlbumSummary, AlbumTag, AlbumVisibility } from '@/api/types'
+import { hasRole, Role } from '@/enums/role'
+import { useUserStore } from '@/stores/user'
 import { getErrorMessage } from '@/utils/format'
 
 type EditableAlbum = Pick<AlbumSummary, 'id' | 'title' | 'description' | 'visibility' | 'tags'>
@@ -19,6 +22,8 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const userStore = useUserStore()
+
 const title = ref('')
 const description = ref('')
 const visibility = ref<AlbumVisibility>('public')
@@ -33,6 +38,9 @@ const isPrivate = computed({
     visibility.value = value ? 'private' : 'public'
   }
 })
+const canSetVisibility = computed(
+  () => !isEdit.value || hasRole(userStore.role, Role.ADMIN)
+)
 
 async function loadTags() {
   try {
@@ -74,19 +82,20 @@ async function submit() {
   try {
     const payload = {
       title: albumTitle,
-      description: description.value.trim() || undefined,
-      visibility: visibility.value,
+      description: description.value.trim() || (isEdit.value ? '' : undefined),
+      ...(canSetVisibility.value ? { visibility: visibility.value } : {}),
       tags: selectedTags.value
     }
-    const result = isEdit.value && props.album
-      ? await updateAlbum(props.album.id, payload)
-      : await createAlbum(payload)
+    const result =
+      isEdit.value && props.album
+        ? await updateAlbum(props.album.id, payload)
+        : await createAlbum(payload)
 
     message.success(isEdit.value ? '图库已更新' : '图库已创建')
     emit('saved', result)
     close()
-  } catch (error) {
-    message.error(getErrorMessage(error, '保存图库失败'))
+  } catch (err) {
+    message.error(getErrorMessage(err, '保存图库失败'))
   } finally {
     saving.value = false
   }
@@ -110,50 +119,73 @@ watch(
     style="width: 560px; max-width: calc(100vw - 32px)"
     @update:show="handleShowChange"
   >
-    <n-form label-placement="top">
-      <n-form-item label="名称">
-        <n-input v-model:value="title" :maxlength="80" placeholder="给图库起个名字" />
-      </n-form-item>
-
-      <n-form-item label="简介">
+    <div class="space-y-4">
+      <div>
+        <label class="field-label" for="album-title">名称</label>
         <n-input
+          id="album-title"
+          v-model:value="title"
+          :maxlength="80"
+          show-count
+          placeholder="给图库起个名字"
+          class="mt-1"
+        />
+      </div>
+
+      <div>
+        <label class="field-label" for="album-description">简介</label>
+        <n-input
+          id="album-description"
           v-model:value="description"
           type="textarea"
           :maxlength="500"
+          show-count
           :autosize="{ minRows: 3, maxRows: 5 }"
           placeholder="这个图库收些什么？"
+          class="mt-1"
         />
-      </n-form-item>
+      </div>
 
-      <n-form-item label="标签">
-        <div v-if="tags.length" class="flex flex-wrap gap-2">
+      <div>
+        <label class="field-label">标签</label>
+        <div v-if="tags.length" class="mt-1.5 flex flex-wrap gap-1.5">
           <button
             v-for="tag in tags"
             :key="tag.id"
             type="button"
-            class="rounded-full border px-3 py-1 text-xs transition"
+            class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition"
             :class="
               selectedTags.includes(tag.name)
-                ? 'border-sky-500 bg-sky-50 text-sky-700'
-                : 'border-gray-200 text-gray-500 hover:border-gray-300'
+                ? 'border-accent bg-accent-soft text-accent-ink'
+                : 'border-line bg-paper text-muted hover:border-line-strong hover:text-ink'
             "
             @click="toggleTag(tag.name)"
           >
+            <PhCheck v-if="selectedTags.includes(tag.name)" :size="11" weight="bold" />
             {{ tag.name }}
           </button>
         </div>
-        <span v-else class="text-xs text-gray-400">暂无可用标签</span>
-      </n-form-item>
+        <p v-else class="mt-1 text-[11px] text-muted">暂无可用标签，可在创作中心由审核员创建。</p>
+      </div>
 
-      <n-checkbox v-model:checked="isPrivate">私有图库（仅自己和审核员可见）</n-checkbox>
-    </n-form>
+      <div class="rounded-lg border border-line bg-paper/50 px-3 py-2.5">
+        <n-checkbox v-model:checked="isPrivate" :disabled="!canSetVisibility">
+          私有图库（仅自己和审核员可见）
+        </n-checkbox>
+        <p v-if="!canSetVisibility" class="mt-1 flex items-center gap-1 text-[10px] text-muted">
+          <PhLockSimple :size="11" />
+          修改已有图库的可见性需要管理员权限。
+        </p>
+      </div>
+    </div>
 
     <template #footer>
-      <div class="flex justify-end gap-3">
-        <n-button quaternary @click="close">取消</n-button>
-        <n-button type="primary" :loading="saving" @click="submit">
-          {{ isEdit ? '保存' : '创建' }}
-        </n-button>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="btn btn-ghost btn-sm" @click="close">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" :disabled="saving" @click="submit">
+          <PhSpinnerGap v-if="saving" :size="13" class="animate-spin" />
+          {{ isEdit ? '保存修改' : '创建图库' }}
+        </button>
       </div>
     </template>
   </n-modal>

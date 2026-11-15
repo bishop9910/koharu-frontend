@@ -80,7 +80,9 @@ Authorization: Bearer <token>
                └─▶ req.user = { id, username, role }
 ```
 
-JWT 的 payload 只有 `sub`（用户 id）和 `purpose`（`access` / `refresh` / `reauth`，旧令牌没有该字段按 access 处理），**角色永远来自数据库**。原因是角色可以被管理员随时改，把 role 塞进 token 会让降级在 token 过期前不生效，也会让伪造成为可能。代价是每个受保护请求多一次主键查询。`JwtStrategy` 会拒绝非 `access` 的令牌，再认证票据与刷新令牌不能混用作访问凭证。
+JWT 的 payload 只有 `sub`（用户 id）、`purpose`（`access` / `refresh` / `reauth`，旧令牌没有该字段按 access 处理）、可选的 `ver`（签发时的 `users.tokenVersion`）和 `sid`（登录会话 id），**角色永远来自数据库**。原因是角色可以被管理员随时改，把 role 塞进 token 会让降级在 token 过期前不生效，也会让伪造成为可能。代价是每个受保护请求多一次主键查询。
+
+`JwtStrategy`、`ReauthGuard`、`refreshToken` 都会把 payload 里的 `ver` 与库里的 `tokenVersion` 比对，并校验 `sid` 对应的 `user_sessions` 记录存在、未撤销、未过期；改密码、改角色会递增 `tokenVersion` 并撤销该用户全部会话，此前签发的 access / refresh / reauth 立即失效（`401 登录状态已失效，请重新登录`）。按设备撤销只删对应会话，不影响其它设备。旧令牌没有 `ver` 按 `0` 处理，没有 `sid` 的令牌一律拒绝（升级后需重新登录）。`JwtStrategy` 会拒绝非 `access` 的令牌，再认证票据与刷新令牌不能混用作访问凭证。
 
 `OptionalJwtAuthGuard` 继承同一个策略，只是把 `handleRequest` 改成 `return user || null`——token 过期或乱填都不报错，按游客处理。公开接口用它是为了「登录了能看到更多」：比如 `GET /images/{id}` 对游客只看已过审，对审核员能看待审图。
 
@@ -122,35 +124,49 @@ submit ──▶ avatar_submissions(pending)
    approve ─────┴───── reject（必须给 reason）
       │                    │
       ▼                    ▼
- 写入/替换 avatars     删除投稿文件与记录
- （旧文件同时删除）      当前头像保持不变
+ 写入/替换 avatars     删除投稿文件、保留记录
+ （旧文件同时删除）    （status=rejected + rejectReason）
 ```
 
 - 同一用户同时只能有一条 pending 投稿，重复提交 409。
 - 不能审自己提交的头像（403），豁免规则与图片一致：ADMIN+ 天然豁免，审核员在自审赦免名单内时放行。
-- 拒绝时**不落库拒绝原因**：`avatar_submissions` 没有 `rejectReason` 列。原因只写进审计日志。这是已知限制，要补得加列并写迁移（生产 `synchronize=false`）。
+- 拒绝时把投稿行保留为 `rejected` 并写入 `rejectReason`（头像文件已删）；`GET /api/avatars/{userId}/submission` 让本人/审核员看到最近一次结果与原因。原因同时写审计日志。
 - 通过时返回 `{ message, status, avatar: { id, userId, createdAt } }`；拒绝时 `avatar` 为 `null`，两种结果形状一致，前端不用分支。
 
 ### 图集
 
-图集审核是「举报驱动」的，状态存在 `albums.reviewStatus`，与图集里每张图片自己的 `status` 并行：
+图集审核有两个入口：**图集级举报被核实**，或**所有者把待审图片归档进图集**。状态存在 `albums.reviewStatus`，与图集里每张图片自己的 `status` 并行：
 
 ```text
-   none ──举报被 verify 核实──▶ pending ──整集评审通过──▶ approved
-                                   │
-                                   │ 驳回（必须给 reason）
-                                   ▼
-                                rejected ──submit-review──▶ pending
-                                   │
-                                   └─ 所有者在 pending/rejected 期间可改一次
-                                      （reviewEditUsed 置 true）
+   新建图集（none，公开）
+        │
+        ├─ 只归档已过审图片 ────────────────────────────▶ 保持 none
+        │
+        └─ 归档自己的待审图片 ──自动进入评审──▶ pending
+                                                  ▲
+   举报被 verify 核实 ─────────────────────────────┘
+                                                  │
+                                  整集评审通过 ────┼──▶ approved
+                                                  │
+                                  驳回（必须给 reason）
+                                                  ▼
+                                               rejected（对非 owner/staff 下线）
+                                                  │
+                                   submit-review ──▶ pending
+                                                  │
+                                  所有者在 pending/rejected 期间可改（驳回后仅一次）
+                                  （reviewEditUsed 置 true）
 ```
 
-- **举报 ≠ 进入评审**：举报先落 `album_reports.status=pending`，审核员核实（`verify`）后举报变 `verified`，图集才被置为 `pending` 进入待评审名单；`dismiss` 则只结束举报。
-- **整集评审**：`POST /albums/{id}/review` 一次处理图集内全部 `status=pending` 的图片（approved / rejected），不是逐张审；已过审、已驳回的图片不随图集结果翻转。图集被驳回时，原因同时写入每张被拒图片。
-- **一次修改机会**：`reviewEditUsed` 记录本轮是否已改过。`pending` 期间所有者可改；若被驳回且已改过，再改返回 403，只能 `submit-review` 原样重新提交，重新提交不重置 `reviewEditUsed`。
+- **两个进入评审的入口**：图集级举报先落 `album_reports.status=pending`，审核员核实（`verify`）后举报变 `verified`、图集置 `pending`；所有者在 `none` / `approved` 图集里归档**自己的待审图片**时也会自动置 `pending`。`dismiss` 只结束举报，不影响图集状态。
+- **图片级举报走单图队列**：举报带 `imageId` 时，`verify` 只把这张已过审图片置 `pending`，不改变图集状态；图片进入 `GET /images/pending`，由 `POST /images/{id}/review` 单独结案。图集已 `rejected` 时图片维持原状态，举报仍置 `verified` 并备注。单图审核通过/驳回会同时把该图的 `verified` 举报置 `resolved`。
+- **名单可见图**：`GET /album-reviews/pending` 的每一项直接带 `images[]`（含 `status`，待审图片排前），审核台不用再逐集调详情接口。
+- **整集评审**：`POST /albums/{id}/review` 默认用整集结果处理全部 `status=pending` 的图片；需要逐张区分时传 `imageDecisions[]`，只对待审图片生效，未列出的沿用整集结果。默认不翻转已过审、已驳回的图片，驳回时可用 `rejectImageIds` 额外指定本图集内已过审的图片一并下架。批量更新带 `status=pending` 条件，避免覆盖并发单图审核的结论。整集或逐张驳回都必须给 `reason`，原因写入被拒图片；整集驳回时同时写入 `albums.reviewRejectReason`。
+- **下线规则**：`pending` / `rejected` 的图集对非所有者、非 staff 隐藏（列表、搜索、详情、点赞/收藏都按不存在处理）；`approved` 或 `none` 的图集才回到公开列表。图集内未过审图片本来就不会出现在非 staff / 非本人的详情里。
+- **单图队列让位**：已经进入整集评审（图集为 `pending` / `rejected`）的图片不再出现在 `GET /images/pending`，避免同一张图被单图审核和整集评审两个入口抢着处理。
+- **一次修改机会**：`reviewEditUsed` 记录本轮是否已改过。`pending` 期间所有者可改；若被驳回且已改过，再改返回 403，只能 `submit-review` 重新提交；重新提交**会**重置 `reviewEditUsed`，新一轮重新获得一次修改机会；举报核实/归档待审图片重新把图集送入评审时也会重置。
 - **自审限制**沿用图片/头像：不能评审自己拥有的图集，待审图片中包含自己上传的图片也拒绝；ADMIN+ 或自审赦免名单放行。
-- 举报被核实、图集进入 `pending` 时，只有图集**原本不在** `pending` 才重置修改机会与轮次，避免反复核实刷机会；评审结束后该图集所有 `verified` 举报自动置 `resolved`。
+- 举报被核实、图集进入 `pending` 时，只有图集**原本不在** `pending` 才重置修改机会与轮次，避免反复核实刷机会；评审结束后该图集所有未结举报一并结案：`verified` 置 `resolved`，`pending` 置 `dismissed`（备注说明未核实即随评审结束），避免残留举报在评审后把图集重新拉回队列。
 
 ## 文件存储
 
@@ -190,8 +206,12 @@ uploads/
 | 密码本身 | 只在 `adminInfo/info.json` 的 `library.password`（权限 0600），库里只有 bcrypt 哈希用于校验 |
 | 兼容旧数据 | 没有 `KHR1` 头的文件按「升级前的明文」处理；启动后 `encryptLegacyPlaintext()` 会后台把它们补加密 |
 | 改密码 | `activeVersion` +1，新旧密钥并存，后台分批重加密，服务不停；详见 `05-config-and-deploy.md` §6 |
-| 锁定态 | 进程启动时解不开密钥就进入锁定态：缩略图/下载/上传返回 `503`，`POST /api/library/unlock`（ADMIN+）解锁 |
+| 恢复密钥 | 初始化/改密码时生成 32 字节随机恢复密钥，用独立 KEK 再包裹全部数据密钥，明文写 `adminInfo/library-recovery.key`（0600）；`GET /api/library/status` 的 `recoveryKeyConfigured` 表示是否可用 |
+| 保底恢复 | 超级管理员 + 再认证：`POST /api/library/recover` 用恢复密钥解包 data key、换新图库密码，不重新加密文件；`POST /api/library/password/force` 在已解锁时强制改密；`POST /api/library/reset` 破坏性重置，旧图标记 `rejected`、保留密文文件 |
+| 锁定态 | 进程启动时解不开密钥就进入锁定态：缩略图/下载/上传返回 `503`；`POST /api/library/unlock`（ADMIN+）用图库密码解锁，恢复/重置仅 SUPER_ADMIN |
 | 对外行为 | 接口返回的始终是解密后的明文；`X-Content-MD5` 是**明文**的 MD5 |
+
+`adminInfo/info.json` 的 `library.password` 与 `library_secrets` 对不上时，进程没有任何材料能解出 data key——这是密文包裹本身，不是权限配置错误。恢复密钥必须在图库仍可解锁时生成并备份；两边都丢失时只能走破坏性重置。
 
 上传流程因此变成：`saveFile` 落盘 → `sharp` 读元数据（用内存里的 buffer，不读盘）→ 生成缩略图（写盘前加密）→ `sealFile` 把刚落盘的原图就地替换成密文 → 写入 DB。缩略图自愈时先 `decrypt` 原图再重建。
 
@@ -232,8 +252,10 @@ Cleanup 在 `onModuleInit` 会立即执行一次，且**会真删数据**。本�
 |---|---|---|
 | 登录频控 | 进程内 `Map` | 多实例部署时各自计数，等效阈值放大；要全局一致需换 Redis |
 | 上传限流 | 按 IP + 自然日计 500 张 | 多实例同样各自计数；共享出口 IP 的用户会互相挤占 |
-| 头像拒绝原因 | 不落库 | 用户看不到被拒原因，只有审计日志里有 |
-| 生产建表 | `synchronize: false` | 加字段必须写迁移；本仓库未内置 migration 目录 |
+| 头像拒绝原因 | 落 `avatar_submissions.rejectReason` | 通过 `GET /api/avatars/{userId}/submission` 展示；文件已删，只剩记录 |
+| 生产建表 | `synchronize: false` + `src/database/migrations` | 改表走 `pnpm migration:run`；迁移只覆盖增量，全新库仍需建基线 |
+| 会话撤销 | `user_sessions` 表 + JWT `sid` | 支持按设备撤销；改密码/改角色同时递增 `tokenVersion` 并撤销全部会话。会话表只保留元数据，不存 token |
+| 分页游标 | 所有列表支持 `cursor` | 游标只编码排序键（创建时间/关系时间/评审提交时间）+ id；跨页期间数据变动仍可能漏项或重项，和偏移分页一样不是快照 |
 | 游客判定 | token 非法即按游客 | 过期 token 访问公开接口不会 401，会少返回字段 |
 | 删除用户 | 软删除 + 定时硬删 | 软删期间邮箱/用户名仍占唯一索引，注册会撞 409 |
 

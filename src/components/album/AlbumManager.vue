@@ -1,7 +1,14 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
-import phoebe from '@/assets/phoebe.png'
+import {
+  PhArrowUpRight,
+  PhImages,
+  PhPencilSimple,
+  PhPlus,
+  PhSpinnerGap,
+  PhTrash
+} from '@phosphor-icons/vue'
 import { deleteAlbum, getAlbums, submitAlbumReview } from '@/api/albums'
 import type { AlbumSummary } from '@/api/types'
 import { ALBUM_REVIEW_STATUS_LABEL } from '@/enums/album'
@@ -9,37 +16,42 @@ import { useUserStore } from '@/stores/user'
 import { getErrorMessage } from '@/utils/format'
 import AlbumFormModal from './AlbumFormModal.vue'
 import ImagePickerModal from './ImagePickerModal.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import LoadingBlock from '@/components/ui/LoadingBlock.vue'
+import StatusBadge from '@/components/ui/StatusBadge.vue'
 
 const message = useMessage()
 const dialog = useDialog()
 const userStore = useUserStore()
 
 const albums = ref<AlbumSummary[]>([])
-const loading = ref(false)
+const loading = ref(true)
 const formShow = ref(false)
 const editing = ref<AlbumSummary | null>(null)
 const pickerShow = ref(false)
 const pickerAlbumId = ref<string | null>(null)
 const submittingId = ref('')
 
-async function loadAlbums() {
-  if (!userStore.userId) return
+const totalImages = computed(() => albums.value.reduce((sum, album) => sum + album.imageCount, 0))
 
+async function loadAlbums() {
+  if (!userStore.userId) {
+    loading.value = false
+    return
+  }
   loading.value = true
   try {
     const all: AlbumSummary[] = []
     let page = 1
-
     while (true) {
       const result = await getAlbums({ page, limit: 100 })
       all.push(...result.data)
       if (result.data.length < 100) break
       page += 1
     }
-
     albums.value = all.filter((album) => album.ownerId === userStore.userId)
-  } catch (error) {
-    message.error(getErrorMessage(error, '加载我的图库失败'))
+  } catch (err) {
+    message.error(getErrorMessage(err, '加载我的图库失败'))
   } finally {
     loading.value = false
   }
@@ -52,7 +64,7 @@ function openCreate() {
 
 function openEdit(album: AlbumSummary) {
   if (album.reviewStatus === 'rejected' && album.reviewEditUsed) {
-    message.warning('这个图库的修改机会已用完，请直接重新提交评审')
+    message.warning('本轮修改机会已用完，请直接重新提交评审')
     return
   }
   editing.value = album
@@ -65,8 +77,8 @@ async function handleResubmit(album: AlbumSummary) {
     await submitAlbumReview(album.id)
     message.success('已重新提交评审')
     await loadAlbums()
-  } catch (error) {
-    message.error(getErrorMessage(error, '提交评审失败'))
+  } catch (err) {
+    message.error(getErrorMessage(err, '提交评审失败'))
   } finally {
     submittingId.value = ''
   }
@@ -81,6 +93,13 @@ function handleSaved() {
   void loadAlbums()
 }
 
+function reviewTone(album: AlbumSummary): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (album.reviewStatus === 'approved') return 'success'
+  if (album.reviewStatus === 'pending') return 'warning'
+  if (album.reviewStatus === 'rejected') return 'danger'
+  return 'neutral'
+}
+
 function handleDelete(album: AlbumSummary) {
   dialog.warning({
     title: '删除图库',
@@ -92,105 +111,136 @@ function handleDelete(album: AlbumSummary) {
         await deleteAlbum(album.id)
         message.success('图库已删除')
         await loadAlbums()
-      } catch (error) {
-        message.error(getErrorMessage(error, '删除图库失败'))
+      } catch (err) {
+        message.error(getErrorMessage(err, '删除图库失败'))
       }
     }
   })
 }
 
-onMounted(() => {
-  void loadAlbums()
-})
+onMounted(loadAlbums)
 </script>
 
 <template>
-  <section>
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <section class="surface p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3">
       <div>
-        <h3 class="text-base font-semibold">我的图库</h3>
-        <p class="mt-1 text-sm text-gray-500">把已过审的图片整理成图库，可公开或仅自己可见。</p>
+        <h3 class="text-sm font-semibold text-ink">我的图库</h3>
+        <p class="mt-1 text-xs leading-5 text-muted">
+          把图片整理成图库。归档待审图片会让整个图库进入评审队列。
+        </p>
       </div>
-      <n-button type="primary" @click="openCreate">创建图库</n-button>
+      <button type="button" class="btn btn-primary btn-sm" @click="openCreate">
+        <PhPlus :size="13" weight="bold" />
+        创建图库
+      </button>
     </div>
 
-    <div v-if="loading" class="flex justify-center py-12">
-      <n-spin />
+    <div class="mt-3 flex flex-wrap gap-3 text-[11px] text-muted">
+      <span>{{ albums.length }} 个图库</span>
+      <span>·</span>
+      <span>{{ totalImages }} 张图片</span>
     </div>
 
-    <div v-else-if="albums.length" class="grid gap-4 sm:grid-cols-2">
+    <LoadingBlock v-if="loading" compact />
+
+    <EmptyState
+      v-else-if="!albums.length"
+      title="还没有图库"
+      description="创建图库，把已经通过审核的图片按主题整理起来。"
+      compact
+    >
+      <template #actions>
+        <button type="button" class="btn btn-outline btn-sm" @click="openCreate">创建第一个图库</button>
+      </template>
+    </EmptyState>
+
+    <div v-else class="mt-4 grid gap-3 sm:grid-cols-2">
       <article
         v-for="album in albums"
         :key="album.id"
-        class="flex flex-col rounded-xl border bg-white p-4"
+        class="surface-flat flex flex-col p-4 transition hover:border-line-strong"
       >
-        <div class="mb-3 flex items-start justify-between gap-3">
-          <div class="min-w-0">
+        <div class="flex items-start gap-3">
+          <div class="grid size-10 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
+            <PhImages :size="18" />
+          </div>
+          <div class="min-w-0 flex-1">
             <RouterLink
               :to="{ name: 'album-detail', params: { id: album.id } }"
-              class="block truncate font-medium hover:text-sky-600"
+              class="block truncate text-sm font-medium text-ink transition hover:text-accent"
             >
               {{ album.title }}
             </RouterLink>
-            <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-400">
+            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
               <span>{{ album.visibility === 'private' ? '私有' : '公开' }}</span>
+              <span>·</span>
               <span>{{ album.imageCount }} 张</span>
-              <n-tag v-if="album.reviewStatus !== 'none'" size="tiny" :bordered="false">
-                {{ ALBUM_REVIEW_STATUS_LABEL[album.reviewStatus] }}
-              </n-tag>
+              <span v-if="album.locked" class="text-danger">· 已锁定</span>
             </div>
           </div>
-          <div class="flex shrink-0 flex-wrap justify-end gap-1">
-            <n-button
-              v-if="album.reviewStatus === 'rejected'"
-              size="tiny"
-              type="warning"
-              quaternary
-              :loading="submittingId === album.id"
-              @click="handleResubmit(album)"
-            >
-              重新提交
-            </n-button>
-            <n-button size="tiny" quaternary @click="openEdit(album)">编辑</n-button>
-            <n-button size="tiny" quaternary type="error" @click="handleDelete(album)">
-              删除
-            </n-button>
-          </div>
+          <StatusBadge
+            v-if="album.reviewStatus !== 'none'"
+            :label="ALBUM_REVIEW_STATUS_LABEL[album.reviewStatus]"
+            :tone="reviewTone(album)"
+          />
         </div>
 
-        <p class="mb-3 line-clamp-2 min-h-8 text-xs text-gray-500">
+        <p class="mt-3 line-clamp-2 min-h-8 text-[11px] leading-4 text-muted">
           {{ album.description || '暂无简介' }}
         </p>
 
-        <div v-if="album.tags.length" class="mb-3 flex flex-wrap gap-1.5">
-          <n-tag v-for="tag in album.tags" :key="tag.id" size="small" :bordered="false">
+        <p
+          v-if="album.reviewStatus === 'rejected' && album.reviewRejectReason"
+          class="mt-2 line-clamp-2 rounded-md bg-danger-soft/50 px-2 py-1.5 text-[10px] leading-4 text-danger"
+        >
+          {{ album.reviewRejectReason }}
+        </p>
+
+        <div v-if="album.tags.length" class="mt-2 flex flex-wrap gap-1">
+          <span v-for="tag in album.tags" :key="tag.id" class="rounded-full bg-paper px-2 py-0.5 text-[10px] text-muted">
             {{ tag.name }}
-          </n-tag>
+          </span>
         </div>
 
-        <div class="mt-auto flex gap-2">
-          <n-button size="small" @click="openPicker(album)">添加图片</n-button>
-          <RouterLink :to="{ name: 'album-detail', params: { id: album.id } }">
-            <n-button size="small" quaternary>查看</n-button>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line/70 pt-3">
+          <button type="button" class="btn btn-ghost btn-sm h-7 px-2 text-[11px]" @click="openPicker(album)">
+            添加图片
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm h-7 px-2 text-[11px]" @click="openEdit(album)">
+            <PhPencilSimple :size="12" />
+            编辑
+          </button>
+          <button
+            v-if="album.reviewStatus === 'rejected'"
+            type="button"
+            class="btn btn-ghost btn-sm h-7 px-2 text-[11px] text-warning hover:bg-warning-soft"
+            :disabled="submittingId === album.id"
+            @click="handleResubmit(album)"
+          >
+            <PhSpinnerGap v-if="submittingId === album.id" :size="12" class="animate-spin" />
+            重新提交
+          </button>
+          <RouterLink
+            :to="{ name: 'album-detail', params: { id: album.id } }"
+            class="btn btn-ghost btn-sm ml-auto h-7 px-2 text-[11px]"
+          >
+            查看
+            <PhArrowUpRight :size="12" />
           </RouterLink>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm h-7 px-2 text-[11px] text-danger hover:bg-danger-soft"
+            title="删除图库"
+            @click="handleDelete(album)"
+          >
+            <PhTrash :size="12" />
+          </button>
         </div>
       </article>
     </div>
 
-    <n-empty v-else description="还没有创建图库" class="py-12">
-      <template #icon>
-        <img :src="phoebe" alt="" class="size-16 object-contain" />
-      </template>
-      <template #extra>
-        <n-button type="primary" @click="openCreate">创建第一个图库</n-button>
-      </template>
-    </n-empty>
-
     <AlbumFormModal v-model:show="formShow" :album="editing" @saved="handleSaved" />
-    <ImagePickerModal
-      v-model:show="pickerShow"
-      :album-id="pickerAlbumId"
-      @saved="handleSaved"
-    />
+    <ImagePickerModal v-model:show="pickerShow" :album-id="pickerAlbumId" @saved="handleSaved" />
   </section>
 </template>

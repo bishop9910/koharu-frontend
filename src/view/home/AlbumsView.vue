@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
-import phoebe from '@/assets/phoebe.png'
-import AlbumFormModal from '@/components/album/AlbumFormModal.vue'
+import {
+  PhMagnifyingGlass,
+  PhPlus,
+  PhX
+} from '@phosphor-icons/vue'
 import {
   favoriteAlbum,
   getAlbums,
@@ -15,355 +18,402 @@ import {
   unlikeAlbum
 } from '@/api/albums'
 import { getTags } from '@/api/tags'
-import type { AlbumSummary, Tag } from '@/api/types'
+import type { AlbumSummary, AlbumTag, Paginated } from '@/api/types'
+import AlbumCard from '@/components/album/AlbumCard.vue'
+import AlbumFormModal from '@/components/album/AlbumFormModal.vue'
+import AppPageHeader from '@/components/ui/AppPageHeader.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
 import { useUserStore } from '@/stores/user'
 import { getErrorMessage } from '@/utils/format'
 
-type AlbumMode = 'all' | 'favorites' | 'liked'
+type Mode = 'all' | 'favorites' | 'liked'
 
 const route = useRoute()
 const router = useRouter()
 const message = useMessage()
 const userStore = useUserStore()
 
+const PAGE_SIZE = 24
+
 const albums = ref<AlbumSummary[]>([])
-const allTags = ref<Tag[]>([])
+const total = ref(0)
+const page = ref(1)
 const loading = ref(false)
 const loadingMore = ref(false)
+const error = ref('')
 const keyword = ref('')
-const searchFocused = ref(false)
-const formShow = ref(false)
-const page = ref(1)
-const hasMore = ref(false)
-const busy = ref<Record<string, boolean>>({})
+const activeTag = ref('')
+const tags = ref<AlbumTag[]>([])
+const tagPanelOpen = ref(false)
+const showCreate = ref(false)
+const busyKey = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 
-const mode = computed<AlbumMode>(() => {
+const mode = computed<Mode>(() => {
   if (route.name === 'favorites') return 'favorites'
   if (route.name === 'liked') return 'liked'
   return 'all'
 })
 
-const tagFragment = computed(() => {
-  const match = keyword.value.match(/#([^\s#]*)$/)
-  return match ? (match[1] ?? '') : null
-})
-
-const tagSuggestions = computed(() => {
-  const fragment = tagFragment.value
-  if (fragment === null) return []
-
-  const value = fragment.toLowerCase()
-  return allTags.value.filter((tag) => tag.name.toLowerCase().includes(value)).slice(0, 8)
-})
-
-const showTagSuggestions = computed(
-  () => searchFocused.value && tagSuggestions.value.length > 0
-)
-
-const emptyText = computed(() => {
-  if (mode.value === 'favorites') return '还没有收藏图库'
-  if (mode.value === 'liked') return '还没有点赞过的图库'
-  return '暂无图库'
-})
-
-function parseKeyword(value: string) {
-  const tags: string[] = []
-  const q = value
-    .replace(/#([^\s#]+)/g, (_match: string, name: string) => {
-      if (name && !tags.includes(name)) tags.push(name)
-      return ' '
-    })
-    .replace(/\s+/g, ' ')
-    .trim()
-
-  return { q, tags }
-}
-
-function fetchPage(targetPage: number, limit: number) {
+const copy = computed(() => {
   if (mode.value === 'favorites') {
-    return getFavoriteAlbums({ page: targetPage, limit })
+    return { title: '我的收藏', lede: '把想反复看的图集收在这里，按收藏时间排序。' }
   }
   if (mode.value === 'liked') {
-    return getLikedAlbums({ page: targetPage, limit })
+    return { title: '我点赞的', lede: '留下过喜欢的图集都会出现在这里。' }
   }
+  return { title: '图库', lede: '浏览公开作品，按标签、标题或作者描述检索。' }
+})
 
-  const { q, tags } = parseKeyword(keyword.value)
-  if (q || tags.length) {
-    return searchAlbums({
-      page: targetPage,
-      limit,
-      q: q || undefined,
-      tags: tags.length ? tags : undefined
-    })
-  }
-  return getAlbums({ page: targetPage, limit })
+const hasMore = computed(() => albums.value.length < total.value)
+const isFiltering = computed(() => Boolean(keyword.value.trim()))
+const tagFragment = computed(() => {
+  const value = keyword.value.trim()
+  if (!value.startsWith('#') || value.includes(' ')) return ''
+  return value.slice(1)
+})
+const tagSuggestions = computed(() => {
+  const fragment = tagFragment.value.toLowerCase()
+  if (!fragment) return tags.value.slice(0, 8)
+  return tags.value.filter((tag) => tag.name.toLowerCase().includes(fragment)).slice(0, 8)
+})
+
+function errorText(err: unknown): string {
+  return getErrorMessage(err, '加载图库失败，请稍后重试')
 }
 
-async function loadAlbums() {
-  loading.value = true
-  page.value = 1
+async function fetchPage(reset = false) {
+  if (reset) {
+    page.value = 1
+    loading.value = true
+    error.value = ''
+  } else {
+    loadingMore.value = true
+  }
+
+  const query = { page: page.value, limit: PAGE_SIZE }
+  const trimmed = keyword.value.trim()
+
   try {
-    const result = await fetchPage(1, 24)
-    albums.value = result.data
-    hasMore.value = result.page < result.totalPages
-  } catch (error) {
-    message.error(getErrorMessage(error, '加载图库失败'))
+    let result: Paginated<AlbumSummary>
+    if (mode.value === 'favorites') {
+      result = await getFavoriteAlbums(query)
+    } else if (mode.value === 'liked') {
+      result = await getLikedAlbums(query)
+    } else if (trimmed.startsWith('#')) {
+      const tag = trimmed.slice(1).split(/\s+/)[0] ?? ''
+      result = tag
+        ? await searchAlbums({ ...query, tags: [tag] })
+        : await getAlbums(query)
+    } else if (trimmed) {
+      result = await searchAlbums({ ...query, q: trimmed })
+    } else {
+      result = await getAlbums(query)
+    }
+
+    total.value = result.total
+    albums.value = reset ? result.data : [...albums.value, ...result.data]
+  } catch (err) {
+    error.value = errorText(err)
+    if (reset) {
+      albums.value = []
+      total.value = 0
+    }
   } finally {
     loading.value = false
+    loadingMore.value = false
   }
 }
 
-async function loadMore() {
-  if (loadingMore.value || !hasMore.value) return
+function resetAndFetch() {
+  activeTag.value = ''
+  void fetchPage(true)
+}
 
-  loadingMore.value = true
+function loadMore() {
+  if (loadingMore.value || loading.value || !hasMore.value) return
+  page.value += 1
+  void fetchPage(false)
+}
+
+function scheduleSearch() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    void fetchPage(true)
+  }, 380)
+}
+
+function clearKeyword() {
+  keyword.value = ''
+  activeTag.value = ''
+  void fetchPage(true)
+}
+
+function pickTag(tag: AlbumTag) {
+  keyword.value = `#${tag.name}`
+  activeTag.value = tag.name
+  tagPanelOpen.value = false
+  void fetchPage(true)
+}
+
+function onKeywordInput() {
+  activeTag.value = ''
+  if (tagFragment.value) tagPanelOpen.value = true
+  scheduleSearch()
+}
+
+function openCreate() {
+  if (!userStore.isLoggedIn) {
+    void router.push({ name: 'login', query: { redirect: route.fullPath } })
+    return
+  }
+  showCreate.value = true
+}
+
+function onCreated(album: { id: string }) {
+  message.success('图集已创建，接下来可以添加图片')
+  void router.push({ name: 'album-detail', params: { id: album.id } })
+}
+
+function requireLogin(): boolean {
+  if (userStore.isLoggedIn) return false
+  message.info('登录后即可点赞或收藏')
+  void router.push({ name: 'login', query: { redirect: route.fullPath } })
+  return true
+}
+
+function applyReaction(album: AlbumSummary, reaction: {
+  likeCount: number
+  favoriteCount: number
+  likedByMe: boolean
+  favoritedByMe: boolean
+}) {
+  album.likeCount = reaction.likeCount
+  album.favoriteCount = reaction.favoriteCount
+  album.likedByMe = reaction.likedByMe
+  album.favoritedByMe = reaction.favoritedByMe
+}
+
+async function toggleLike(album: AlbumSummary) {
+  if (requireLogin()) return
+  const key = `${album.id}:like`
+  if (busyKey.value === key) return
+  busyKey.value = key
   try {
-    const next = page.value + 1
-    const result = await fetchPage(next, 24)
-    albums.value = [...albums.value, ...result.data]
-    page.value = next
-    hasMore.value = result.page < result.totalPages
-  } catch (error) {
-    message.error(getErrorMessage(error, '加载更多失败'))
+    const reaction = album.likedByMe ? await unlikeAlbum(album.id) : await likeAlbum(album.id)
+    applyReaction(album, reaction)
+    if (mode.value === 'liked' && !reaction.likedByMe) {
+      albums.value = albums.value.filter((item) => item.id !== album.id)
+      total.value = Math.max(0, total.value - 1)
+    }
+  } catch (err) {
+    message.error(getErrorMessage(err, '操作失败'))
   } finally {
-    loadingMore.value = false
+    busyKey.value = ''
+  }
+}
+
+async function toggleFavorite(album: AlbumSummary) {
+  if (requireLogin()) return
+  const key = `${album.id}:favorite`
+  if (busyKey.value === key) return
+  busyKey.value = key
+  try {
+    const reaction = album.favoritedByMe
+      ? await unfavoriteAlbum(album.id)
+      : await favoriteAlbum(album.id)
+    applyReaction(album, reaction)
+    message.success(reaction.favoritedByMe ? '已加入收藏' : '已取消收藏')
+    if (mode.value === 'favorites' && !reaction.favoritedByMe) {
+      albums.value = albums.value.filter((item) => item.id !== album.id)
+      total.value = Math.max(0, total.value - 1)
+    }
+  } catch (err) {
+    message.error(getErrorMessage(err, '操作失败'))
+  } finally {
+    busyKey.value = ''
   }
 }
 
 async function loadTags() {
   try {
-    allTags.value = await getTags()
+    tags.value = await getTags()
   } catch {
-    allTags.value = []
-  }
-}
-
-function applyFilters() {
-  searchFocused.value = false
-  void loadAlbums()
-}
-
-function selectTag(name: string) {
-  const match = keyword.value.match(/#([^\s#]*)$/)
-  if (!match || match.index === undefined) return
-
-  keyword.value = `${keyword.value.slice(0, match.index)}#${name} `
-  applyFilters()
-}
-
-function goMode(name: AlbumMode) {
-  const target = name === 'all' ? 'albums' : name
-  if (route.name === target) return
-  router.push({ name: target })
-}
-
-function openCreate() {
-  if (!userStore.isLoggedIn) {
-    router.push({ name: 'login', query: { redirect: route.fullPath } })
-    return
-  }
-  formShow.value = true
-}
-
-function handleSaved() {
-  if (route.name !== 'albums') {
-    router.push({ name: 'albums' })
-    return
-  }
-  void loadAlbums()
-}
-
-function requireLogin() {
-  if (userStore.isLoggedIn) return false
-
-  router.push({ name: 'login', query: { redirect: route.fullPath } })
-  return true
-}
-
-async function toggleReaction(album: AlbumSummary, kind: 'like' | 'favorite') {
-  if (requireLogin()) return
-
-  const key = `${kind}:${album.id}`
-  if (busy.value[key]) return
-
-  busy.value[key] = true
-  try {
-    const result =
-      kind === 'like'
-        ? album.likedByMe
-          ? await unlikeAlbum(album.id)
-          : await likeAlbum(album.id)
-        : album.favoritedByMe
-          ? await unfavoriteAlbum(album.id)
-          : await favoriteAlbum(album.id)
-
-    album.likeCount = result.likeCount
-    album.favoriteCount = result.favoriteCount
-    album.likedByMe = result.likedByMe
-    album.favoritedByMe = result.favoritedByMe
-
-    if (mode.value === 'favorites' && !result.favoritedByMe) {
-      albums.value = albums.value.filter((item) => item.id !== album.id)
-    }
-    if (mode.value === 'liked' && !result.likedByMe) {
-      albums.value = albums.value.filter((item) => item.id !== album.id)
-    }
-  } catch (error) {
-    message.error(getErrorMessage(error, '操作失败'))
-  } finally {
-    busy.value[key] = false
+    tags.value = []
   }
 }
 
 watch(
-  () => route.name,
-  (name, previous) => {
-    if (name === previous) return
-    if (name !== 'albums' && name !== 'favorites' && name !== 'liked') return
+  () => mode.value,
+  () => {
+    const tag = mode.value === 'all' && typeof route.query.tag === 'string' ? route.query.tag : ''
+    keyword.value = tag ? `#${tag}` : ''
+    activeTag.value = tag
+    albums.value = []
+    void fetchPage(true)
+  },
+  { immediate: true }
+)
 
-    keyword.value = ''
-    searchFocused.value = false
-    void loadAlbums()
+watch(
+  () => route.query.tag,
+  (tag) => {
+    if (mode.value !== 'all') return
+    const value = typeof tag === 'string' ? tag : ''
+    keyword.value = value ? `#${value}` : ''
+    activeTag.value = value
+    void fetchPage(true)
   }
 )
 
-onMounted(() => {
-  void loadTags()
-  void loadAlbums()
+void loadTags()
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
 })
 </script>
 
 <template>
   <div>
-    <div class="mb-5 flex flex-wrap items-center gap-2">
-      <div v-if="mode === 'all'" class="relative w-72">
-        <n-input
-          v-model:value="keyword"
-          clearable
-          placeholder="搜索图库，输入 #标签 可筛选"
-          @focus="searchFocused = true"
-          @blur="searchFocused = false"
-          @keyup.enter="applyFilters"
-        />
-        <div
-          v-if="showTagSuggestions"
-          class="absolute inset-x-0 top-full z-20 mt-1 max-h-56 overflow-y-auto rounded-lg border bg-white p-1 shadow-lg"
-        >
-          <button
-            v-for="tag in tagSuggestions"
-            :key="tag.id"
-            type="button"
-            class="flex w-full items-center rounded-md px-3 py-2 text-left text-sm text-gray-600 transition hover:bg-sky-50 hover:text-sky-700"
-            @mousedown.prevent="selectTag(tag.name)"
-          >
-            #{{ tag.name }}
-          </button>
-        </div>
-      </div>
-      <n-button v-if="mode === 'all'" @click="applyFilters">搜索</n-button>
+    <AppPageHeader :title="copy.title" :description="copy.lede">
+      <template #meta>
+        <p class="mt-2 text-xs text-muted">
+          共 {{ total }} 个图集<span v-if="isFiltering"> · 筛选结果</span>
+        </p>
+      </template>
+      <template #actions>
+        <button type="button" class="btn btn-primary btn-md" @click="openCreate">
+          <PhPlus :size="16" weight="bold" />
+          新建图集
+        </button>
+      </template>
+    </AppPageHeader>
 
-      <n-button v-if="mode === 'all'" type="primary" class="sm:ml-auto" @click="openCreate">
-        创建图库
-      </n-button>
+    <div v-if="mode === 'all'" class="relative mb-5 flex flex-wrap items-center gap-3">
+      <div class="input-shell flex h-10 w-full items-center gap-2 px-3 sm:max-w-[360px]">
+        <PhMagnifyingGlass :size="17" class="shrink-0 text-muted" />
+        <input
+          v-model="keyword"
+          type="search"
+          class="h-full w-full bg-transparent text-sm text-ink outline-none placeholder:text-muted"
+          placeholder="搜索标题、简介，或输入 #标签"
+          aria-label="搜索图集"
+          @input="onKeywordInput"
+          @focus="tagPanelOpen = Boolean(tagFragment)"
+          @blur="tagPanelOpen = false"
+          @keydown.enter="fetchPage(true)"
+        />
+        <button
+          v-if="keyword"
+          type="button"
+          class="grid size-5 shrink-0 place-items-center rounded text-muted hover:text-ink"
+          aria-label="清除搜索"
+          @click="clearKeyword"
+        >
+          <PhX :size="14" />
+        </button>
+      </div>
+
+      <div
+        v-if="tagPanelOpen && tagSuggestions.length"
+        class="absolute left-0 top-11 z-20 w-full max-w-[360px] overflow-hidden rounded-xl border border-line bg-surface shadow-lg"
+      >
+        <p class="border-b border-line/70 px-3 py-2 text-[11px] text-muted">按标签筛选</p>
+        <button
+          v-for="tag in tagSuggestions"
+          :key="tag.id"
+          type="button"
+          class="flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-accent-soft/60"
+          @mousedown.prevent="pickTag(tag)"
+        >
+          <span>#{{ tag.name }}</span>
+          <span class="text-[11px] text-muted">标签</span>
+        </button>
+      </div>
+
+      <span
+        v-if="activeTag"
+        class="inline-flex h-8 items-center gap-1.5 rounded-md border border-accent/20 bg-accent-soft px-2.5 text-xs text-accent-ink"
+      >
+        标签：#{{ activeTag }}
+        <button type="button" aria-label="移除标签筛选" @click="clearKeyword">
+          <PhX :size="13" />
+        </button>
+      </span>
     </div>
 
-    <p v-if="mode === 'all'" class="mb-4 text-xs text-gray-400">
-      搜索支持 #标签，例如 #风景；输入 # 会自动匹配已有标签。
-    </p>
-
-    <div v-if="loading" class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-      <div v-for="index in 8" :key="index" class="h-56 animate-pulse rounded-xl border bg-white" />
+    <div v-if="loading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div
+        v-for="i in 8"
+        :key="i"
+        class="overflow-hidden rounded-[14px] border border-line bg-surface"
+      >
+        <div class="h-[136px] animate-pulse bg-line/50" />
+        <div class="space-y-2 p-4">
+          <div class="h-4 w-2/3 animate-pulse rounded bg-line/60" />
+          <div class="h-3 w-full animate-pulse rounded bg-line/40" />
+          <div class="h-3 w-4/5 animate-pulse rounded bg-line/40" />
+        </div>
+      </div>
     </div>
 
     <div
-      v-else-if="albums.length"
-      class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      v-else-if="error"
+      class="surface flex flex-col items-center gap-3 px-6 py-14 text-center"
     >
-      <article
-        v-for="album in albums"
-        :key="album.id"
-        class="group flex flex-col overflow-hidden rounded-xl border bg-white shadow-sm transition hover:shadow-md"
-      >
-        <RouterLink :to="{ name: 'album-detail', params: { id: album.id } }" class="block p-4">
-          <div
-            class="mb-4 grid h-28 place-items-center rounded-lg bg-gradient-to-br from-sky-50 to-indigo-100 text-3xl"
-          >
-            📁
-          </div>
-          <div class="flex items-center gap-2">
-            <span class="truncate font-medium">{{ album.title }}</span>
-            <n-tag
-              v-if="album.reviewStatus === 'pending'"
-              size="small"
-              type="warning"
-              :bordered="false"
-            >
-              待评审
-            </n-tag>
-            <n-tag
-              v-else-if="album.reviewStatus === 'rejected'"
-              size="small"
-              type="error"
-              :bordered="false"
-            >
-              已驳回
-            </n-tag>
-          </div>
-          <div class="mt-1 line-clamp-2 min-h-8 text-xs text-gray-500">
-            {{ album.description || '暂无简介' }}
-          </div>
-          <div v-if="album.tags.length" class="mt-2 flex flex-wrap gap-1.5">
-            <n-tag v-for="tag in album.tags.slice(0, 2)" :key="tag.id" size="small" :bordered="false">
-              {{ tag.name }}
-            </n-tag>
-          </div>
-          <div class="mt-3 flex items-center justify-between text-xs text-gray-400">
-            <span>{{ album.owner?.username ?? '已注销用户' }}</span>
-            <span>{{ album.imageCount }} 张</span>
-          </div>
-        </RouterLink>
-
-        <div class="mt-auto flex items-center gap-4 border-t px-4 py-2 text-xs text-gray-500">
-          <button
-            type="button"
-            class="flex items-center gap-1 transition hover:text-amber-600 disabled:opacity-50"
-            :class="album.likedByMe ? 'text-amber-600' : ''"
-            :disabled="busy[`like:${album.id}`]"
-            @click.stop="toggleReaction(album, 'like')"
-          >
-            <span>{{ album.likedByMe ? '已赞' : '点赞' }}</span>
-            <span>{{ album.likeCount }}</span>
-          </button>
-          <button
-            type="button"
-            class="flex items-center gap-1 transition hover:text-rose-500 disabled:opacity-50"
-            :class="album.favoritedByMe ? 'text-rose-500' : ''"
-            :disabled="busy[`favorite:${album.id}`]"
-            @click.stop="toggleReaction(album, 'favorite')"
-          >
-            <span>{{ album.favoritedByMe ? '♥' : '♡' }}</span>
-            <span>{{ album.favoriteCount }}</span>
-          </button>
-        </div>
-      </article>
+      <p class="text-sm text-ink">{{ error }}</p>
+      <button type="button" class="btn btn-outline btn-sm" @click="fetchPage(true)">
+        重新加载
+      </button>
     </div>
 
-    <n-empty v-else :description="emptyText" class="py-16">
-      <template #icon>
-        <img :src="phoebe" alt="" class="size-[72px] object-contain" />
-      </template>
-      <template #extra>
-        <n-button v-if="mode !== 'all'" text type="primary" @click="goMode('all')">
-          查看全部图库
-        </n-button>
-        <n-button v-else text type="primary" @click="openCreate">创建第一个图库</n-button>
-      </template>
-    </n-empty>
+    <EmptyState
+      v-else-if="albums.length === 0"
+      :title="isFiltering ? '没有找到匹配的图集' : mode === 'all' ? '图库还是空的' : '这里还没有内容'"
+      :description="
+        isFiltering
+          ? '换个关键词，或者清除筛选后再看看。'
+          : mode === 'all'
+            ? '创建第一个图集，把通过审核的作品归档起来。'
+            : '去图库逛逛，点赞或收藏喜欢的图集。'
+      "
+    >
+      <button v-if="isFiltering" type="button" class="btn btn-outline btn-sm" @click="clearKeyword">
+        清除筛选
+      </button>
+      <button v-else-if="mode === 'all'" type="button" class="btn btn-primary btn-sm" @click="openCreate">
+        新建图集
+      </button>
+      <RouterLink v-else :to="{ name: 'albums' }" class="btn btn-primary btn-sm">
+        去图库看看
+      </RouterLink>
+    </EmptyState>
 
-    <div v-if="!loading && hasMore" class="mt-6 flex justify-center">
-      <n-button :loading="loadingMore" @click="loadMore">加载更多</n-button>
-    </div>
+    <template v-else>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <AlbumCard
+          v-for="album in albums"
+          :key="album.id"
+          :album="album"
+          @like="toggleLike"
+          @favorite="toggleFavorite"
+        />
+      </div>
 
-    <AlbumFormModal v-model:show="formShow" @saved="handleSaved" />
+      <div class="mt-8 flex justify-center">
+        <button
+          v-if="hasMore"
+          type="button"
+          class="btn btn-outline btn-md min-w-36"
+          :disabled="loadingMore"
+          @click="loadMore"
+        >
+          {{ loadingMore ? '加载中…' : `加载更多（${albums.length}/${total}）` }}
+        </button>
+        <p v-else class="text-xs text-muted">已经到底了</p>
+      </div>
+    </template>
+
+    <AlbumFormModal v-model:show="showCreate" @saved="onCreated" />
   </div>
 </template>

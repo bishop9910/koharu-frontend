@@ -122,7 +122,7 @@
 
 ## 2.2 OpenAPI 规格重新导出
 
-`docs/openapi.json` 与 `docs/openapi.yaml` 在 2.4 这一轮从运行中的服务重新导出，与当时的实现一致：**38 个 path / 50 个 operation / 30 个 schema**，`components.securitySchemes` 为 `bearer` + `koharu_token`（cookie），缩略图 / 签名 / 下载三个图片流接口另外声明了可选 `?access_token=` 参数，`GET /api/avatars/{userId}/pending/image` 的 `security` 为「Cookie 或 Bearer 二者之一」。改密码 / 删账号 / 改角色三个接口已声明必填 `X-Reauth-Token` 头，`VerifyPasswordDto` 已进入 schema。**2.5 新增的图集接口尚未重导**（当前规格里没有这些 path），上线前需按 [README · 重新导出 OpenAPI 规格](README.md#重新导出-openapi-规格) 重导。
+`docs/openapi.json` 与 `docs/openapi.yaml` 在 2.4 这一轮从运行中的服务重新导出，与当时的实现一致：**38 个 path / 50 个 operation / 30 个 schema**，`components.securitySchemes` 为 `bearer` + `koharu_token`（cookie），缩略图 / 签名 / 下载三个图片流接口另外声明了可选 `?access_token=` 参数，`GET /api/avatars/{userId}/pending/image` 的 `security` 为「Cookie 或 Bearer 二者之一」。改密码 / 删账号 / 改角色三个接口已声明必填 `X-Reauth-Token` 头，`VerifyPasswordDto` 已进入 schema。2.5 新增的图集接口已在 2.6 一并重导；2.7 收口后当前规格为 **51 个 path / 65 个 operation / 43 个 schema**，见 §2.7。
 
 ## 2.3 自审豁免（本轮新增）
 
@@ -149,31 +149,98 @@
 
 | 变更 | 说明 |
 |---|---|
-| 新增 `album_likes`、`album_favorites` 表 | 各自 `UNIQUE(albumId, userId)`，删除图集/用户时级联清理；计数与「我是否点过」由这两个表实时统计 |
+| 新增 `album_likes`、`album_favorites` 表 | 各自 `UNIQUE(albumId, userId)`，删除图集/用户时级联清理；`albums.likeCount`/`favoriteCount` 维护计数（0.1.3 起），「我是否点过」仍查关系表 |
 | 新增 `album_reports` 表 | 举报原因、补充说明、处理状态、处理人/时间/备注；`reporterId` 在用户硬删后置空，举报记录保留 |
 | `albums` 新增 7 列 | `reviewStatus`、`reviewEditUsed`、`reviewSubmittedAt`、`reviewRound`、`reviewedBy`、`reviewedAt`、`reviewRejectReason`；`reviewedBy` 不对外暴露 |
 | 新增 14 个接口 | 点赞/收藏/我的收藏夹/我点赞的、举报与举报队列、核实/驳回、提交评审、待评审名单、整集评审；见 [03 §1.6](03-api.md#16-图集与标签-apialbums-apialbums) |
 | 举报 → 待评审闭环 | 举报 `pending` → 审核员 `verify` → 举报 `verified` 且图集 `reviewStatus=pending` 进入待评审名单（仅当图集原本不在评审中才重置一次修改机会）→ 所有者可改一次 → 审核员整集评审 → 举报置 `resolved` |
-| 整集评审 | `POST /albums/{id}/review` 用一次请求把图集内所有 `status=pending` 图片批量改为 `approved` / `rejected`，不再逐张审核；`rejected` 必须给原因，原因同时写入每张被拒图片 |
+| 整集评审 | `POST /albums/{id}/review` 用一次请求把图集内所有 `status=pending` 图片批量改为 `approved` / `rejected`，不再逐张审核；`rejected` 必须给原因，原因同时写入每张被拒图片；0.1.3 起可用 `imageDecisions` 对单张待审图给不同结论 |
 | 自审限制 | 沿用 `ReviewExemptionService`：默认不能评审自己拥有的图集，待审图片中包含自己上传的图片也拒绝；ADMIN+ 或 `reviewExempt=true` 放行 |
-| 生产环境需要手工建表/加列 | 仓库无迁移文件且 `synchronize=false`；完整 SQL（含两个新枚举类型）见 [04 §6](04-data-model.md#6-生产环境的迁移注意) |
-| OpenAPI 规格待重导 | 当前 `docs/openapi.*` 仍是 50 个 operation，新增图集接口未进入 schema；上线前按 README 步骤重导 |
+| 生产环境需要建表/加列 | 仓库现已引入 `src/database/migrations`（见 2.7）；0.1.3 之前的历史表结构仍以 [04 §6](04-data-model.md#6-生产环境的迁移注意) 的 SQL 为基线，迁移只覆盖增量变更 |
+| OpenAPI 规格已重导 | 本节为 50 path / 64 operation / 42 schema；2.7 收口后为 51 path / 65 operation / 43 schema |
+
+## 2.6 图集作为审核单元（本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| `POST /albums/{id}/images` 放宽归档范围 | 除已过审图片外，也接受图集创建者自己的待审图片；已拒绝图片不可归档。别人的待审图片仍不能混入 |
+| 归档待审图片自动进入评审 | `none` / `approved` 的图集在新增待审图片时自动置 `pending`，写 `reviewSubmittedAt`、`reviewRound+1`、重置 `reviewEditUsed` 并清空上次审核结论；`rejected` 图集仍走 `submit-review` |
+| 待评审名单返回图片 | `AlbumReviewItemDto` 新增 `images[]`（`AlbumImageDto`，待审优先），审核台不用再逐集调详情 |
+| 评审状态参与可见性 | `pending` / `rejected` 图集对非所有者、非 staff 从列表、搜索、详情、点赞/收藏中隐藏；`applyVisibility`、`findOne`、`findVisibleAlbum` 三处统一 |
+| 整集评审批量更新加并发条件 | 图片更新带 `status=pending`，不再覆盖并发单图审核的结论；响应里的 `approvedImages` / `rejectedImages` 改成实际 `affected` 数 |
+| 单图队列与图集评审队列分离 | `GET /images/pending` 排除所在图集为 `pending` / `rejected` 的图片，避免同一张图被两个入口抢审 |
+| 评审中的图集不再接受新举报 | `POST /albums/{id}/reports` 对 `pending` / `rejected` 的图集返回 404（staff 也不例外）；已有举报在评审结束后统一置 `resolved` |
+| 驳回有实际效果 | 图集被驳回后对公众下线，只有重新提交并评审通过才恢复公开 |
+| 驳回可连带下架已过审图片 | `POST /albums/{id}/review` 新增可选 `rejectImageIds`：仅驳回时可用，必须是本图集内图片；其中只有已过审图片会置为 `rejected` 并计入 `rejectedImages`，待审/已驳回图片忽略。通过评审时传该字段返回 400 |
+| 举报随评审一次性结案 | 评审事务内把所有未结举报结案：`verified`→`resolved`（写入评审结论），`pending`→`dismissed`（备注「图集评审已结束，未核实的举报自动驳回」），避免残留举报重新开审 |
+| 评审写操作事务化 | 图集状态、待审图片、连带下架图片、举报结案在一个事务里完成；`submit-review` 与 `verify` 也改成条件更新，状态被并发修改时返回 409 |
+| 单图审核让位于整集评审 | `reviewImage` 对所在图集为 `pending` 的图片返回 409；对所在图集为 `rejected` 且自身仍为 `pending` 的图片也返回 409，避免绕过整集结论；`rejected` 图集内的已过审图片仍允许单张下架 |
+| Swagger 与 OpenAPI 同步 | 列表接口改用 `AlbumListDto` / `AlbumReviewListDto` / `AlbumReportListDto`；动作类 POST 标注 200、创建类标注 201；补 409/400/403 文案；`docs/openapi.*` 已重导 |
+
+## 2.7 会话撤销、迁移与已知限制收口（本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| 引入 TypeORM migrations | 新增 `src/database/data-source.ts`、`src/database/migrations/1763000000000-AddReviewAndCounts.ts` 与 `migration:run` / `migration:revert` / `migration:show` 脚本；生产 `synchronize=false` 时用迁移改表 |
+| 新增 `users.tokenVersion` + JWT `ver` | 改密码、改角色时 `tokenVersion+1`；access / refresh / reauth 三种 token 都带 `ver`，`JwtStrategy`、`/auth/refresh`、`ReauthGuard` 校验不一致即 401 |
+| `emailVerified` 默认改为 `false` | 新用户默认未验证，管理员可通过 `PATCH /users/{id}` 手动标记；没有发信与验证流程 |
+| `GET /users` 按层级过滤 | 新增 `visibleRoles()`：SUPER_ADMIN 看全部，ADMIN 看 MODERATOR/USER/GUEST，MODERATOR 只看 USER/GUEST；不再只靠入口角色拦截 |
+| 头像拒绝原因持久化 | `avatar_submissions` 新增 `rejectReason`，通过/拒绝都保留投稿行；新增 `GET /avatars/{userId}/submission` 给本人/审核员查最近一次投稿与原因 |
+| 举报可定位到单张图片 | `album_reports` 新增可空 `imageId`（外键 `ON DELETE SET NULL`）；`POST /albums/{id}/reports` 可带 `imageId`，同图集/同图片分别去重 |
+| 点赞/收藏计数落库 | `albums` 新增 `likeCount`/`favoriteCount`，点赞/取消在事务内同时改关系表与计数；迁移会回填已有数据 |
+| 可选游标分页 | `GET /albums`、`GET /images` 新增 `cursor` 参数与 `nextCursor` 响应；传游标时忽略 `page`（2.8 已把 cursor 扩展到所有分页列表） |
+| 整集评审支持逐张结论 | `ReviewAlbumDto.imageDecisions`：只对待审图片生效，未列出的沿用整集 `status`；与 `rejectImageIds`（已过审图片连带下架）互不重叠 |
+| 重新提交重置修改机会 | `submitReview` 把 `reviewEditUsed` 置回 `false`，所有者在新一轮评审中仍可改一次；避免驳回后因已用过修改机会而只能原样提交 |
+| `trust proxy` 与 CORS 配置 | `server.trust_proxy`（Nginx 后设 1）与 `server.cors_origins` 白名单；仅白名单非空时启用 CORS |
+| Swagger / OpenAPI 同步 | 新字段、新端点、`cursor`/`nextCursor`、`imageDecisions` 均已标注；`docs/openapi.*` 重导为 51 path / 65 operation / 43 schema |
+
+## 2.8 按设备撤销、全量游标与图片级举报（本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| 新增 `user_sessions` 会话表 | 登录创建会话，JWT payload 带 `sid`；`JwtStrategy` / `ReauthGuard` / `refreshToken` 校验会话存在、未撤销、未过期；新增 `POST /auth/logout`、`GET /auth/sessions`、`DELETE /auth/sessions/{id}`、`POST /auth/sessions/revoke-others` |
+| 改密码/改角色撤销全部会话 | `tokenVersion+1` 之外，同时把该用户所有未撤销会话置 `revokedAt`（`password_changed` / `role_changed`），按设备撤销与全局兜底并存 |
+| 升级后需重新登录 | 旧 access/refresh token 没有 `sid`，部署后会被 `JwtStrategy` 拒绝（`401 登录状态已失效，请重新登录`）；这是强制换票，不是故障 |
+| 所有列表支持 cursor | `GET /users`、`/images`、`/images/my`、`/images/pending`、`/albums`、`/albums/search`、`/albums/favorites`、`/albums/liked`、`/album-reviews/pending`、`/album-reports`、`/avatars/pending`、`/audit-logs` 均支持 `cursor` + `nextCursor`；传游标忽略 `page` |
+| 图片级举报独立处置 | `verify` 对带 `imageId` 的举报只把该图置 `pending`（图集已驳回则维持原状态），不改变图集；`POST /images/{id}/review` 通过/驳回后把该图 `verified` 举报置 `resolved` |
+| 图片级举报只能针对已过审图片 | `POST /albums/{id}/reports` 带 `imageId` 时校验图片属于图集且 `status=approved`，否则 `400 只能举报已过审图片` |
+| Swagger / OpenAPI 同步 | 会话端点、`SessionItemDto`、全量 `cursor`、图片级举报字段均已标注；`docs/openapi.*` 重导为 55 path / 69 operation / 44 schema |
+
+## 2.9 发布包改为 Node.js 运行包（本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| 删除 Windows SEA | 删除 `scripts/package-sea.mjs`、`scripts/smoke-packaged.mjs`、`packaging/shims/`、`dist-exe/` 与 `.pkg/`，并从 devDependencies 移除 `esbuild`、`postject` |
+| 新增 `pnpm package:release` | 生成 `release/koharu-0.1.4/` 与 `koharu-0.1.4.tar.gz`；目录含 `dist/`、生产 `package.json`、`pnpm-lock.yaml`、`configs/config.example.yaml`、数据目录占位、`README_deploy.md`、`docs/openapi.*` |
+| 生产 package.json | 只保留 `dependencies` 与 `start` / `migration:*` 脚本，不含 devDependencies；服务器执行 `pnpm install --prod --frozen-lockfile` |
+| 部署方式 | 不再复制 `node.exe` 或注入 SEA；服务器装运行时依赖后 `node dist/main.js` |
+| 文档 | README、README_deploy、docs/05 的 Windows 打包章节替换为发布包流程；OpenAPI 无接口变化，未重导 |
+| 版本号 | 项目版本统一为 `0.1.4`；0.1.4 不新增表/接口，沿用 0.1.3 的迁移 |
+
+## 2.10 图库保底解锁（A + A0 + B，本轮修正）
+
+| 变更 | 说明 |
+|---|---|
+| 恢复密钥托管 | 初始化/改密码时生成 32 字节恢复密钥，独立 scrypt KEK 再包裹全部数据密钥；明文写 `adminInfo/library-recovery.key`（0600），库里存 `recoverySalt`、bcrypt `recoveryHash`、`recoveryKeys` |
+| 非破坏恢复 | `POST /library/recover`：SUPER_ADMIN + 再认证，用恢复密钥解包 data key、换新图库密码；只重新包裹密钥，不重加密文件 |
+| 运行中强制改密 | `POST /library/password/force`：SUPER_ADMIN + 再认证，图库已解锁时不需要旧密码；旧密码立即失效，图片不重加密 |
+| 恢复密钥轮换 | `POST /library/recovery-key`：SUPER_ADMIN + 再认证，明文只返回一次；旧恢复密钥失效 |
+| 破坏性重置 | `POST /library/reset`：SUPER_ADMIN + 再认证，`confirm: "RESET LIBRARY"`；已解锁时需 `force: true`；删旧 `library_secrets`、生成新密钥，图片标记 `rejected`、缩略图路径清空，密文文件保留但不可解密 |
+| 旧实例升级 | 新增迁移 `1763000002000-AddLibraryRecovery`；升级后三列留空，`recoveryKeyConfigured=false`，第一次正常解锁后自动补建恢复密钥 |
+| 修改密码同时重包旧密钥 | `changePassword` 把旧版本数据密钥也用新 KEK 重新包裹，避免轮转中途重启后新密码解不开旧版本文件 |
+| Swagger / OpenAPI 同步 | 新增 4 个端点、3 个 DTO 与 `recoveryKeyConfigured`；`docs/openapi.*` 重导为 59 path / 73 operation / 47 schema |
 
 ## 3. 未做 / 已知限制
 
 | 项 | 说明 |
 |---|---|
-| 头像拒绝原因不持久化 | `avatar_submissions` 没有 `rejectReason` 列，只写进审计日志；要展示给用户必须加列（见 [04 §6](04-data-model.md#6-生产环境的迁移注意)） |
-| `GET /users` 不按层级过滤 | MODERATOR 也能拿到 ADMIN/SUPER_ADMIN 的邮箱；只靠 `@MinRole(MODERATOR)` 拦入口 |
 | 登录/验密频控是进程内存 | 多实例部署时阈值被放大；要全局一致需 Redis |
-| 再认证票据不可撤销 | 无状态 JWT，有效期内被窃取仍可使用；改密码不会让已签发的票据或 access token 立即失效 |
-| 没有 `trust proxy` | 挂 Nginx 后 `req.ip` 全是代理地址，频控与 `uploaderIp` 失真（见 [05 §5](05-config-and-deploy.md#5-反向代理注意事项)） |
-| 没有邮件验证 | `emailVerified` 默认 `true`，字段只是预留 |
-| 没有分页游标 | 一律 `page`/`limit` 偏移分页，深翻页有性能上限 |
-| 仓库无迁移文件 | 生产 `synchronize=false`，改表需手工 SQL |
-| 整集评审只处理 `pending` 图片 | 已过审 / 已驳回的图片不随图集结果翻转；若需连带处理已过审图片要另开接口 |
-| 重新提交不再获得修改机会 | `reviewEditUsed` 在驳回后不重置，所有者只能原样重新提交，避免「无限修改」 |
-| 举报只能定位到图集 | `album_reports` 没有 `imageId` 列，无法举报单张图片；需要时再加列并改 DTO |
-| 点赞/收藏计数无缓存 | 每次列表/详情按 `albumId` 分组实时统计，热门图集高并发时可能成为瓶颈 |
-| 本次未重导 OpenAPI | 见 2.5；在重导之前 `docs/openapi.*` 与实现不一致 |
-| 没有 CORS 配置 | 前后端同源部署；若前端独立域名需自行加 `app.enableCors()` |
+| 没有邮件验证 | 只把 `emailVerified` 默认值改为 `false`，没有发信、验证码或验证链接；管理员只能手动标记 |
+| 再认证票据/令牌的撤销窗口 | 会话表支持按设备撤销，撤销后下一次请求即 401；但在撤销生效前已经泄露并正在使用的 token，仍可能完成一次请求 |
+| 迁移只有增量基线 | `1763000000000-AddReviewAndCounts` 与 `1763000001000-AddUserSessions` 只负责本轮新列/新表；全新数据库仍需先按 [04 §6](04-data-model.md#6-生产环境的迁移注意) 建基线表，或在开发环境用 `synchronize=true` 初始化后再执行迁移 |
+| 游标的跨页一致性 | 所有列表都支持 `cursor`，但游标只编码排序键 + id，不是数据库快照；翻页期间新增/删除数据仍可能漏项或重项，和偏移分页一样 |
+| 整集评审的结论粒度 | `imageDecisions` 可逐张给结论，但仍是一次请求一次性提交；不支持「先审一部分、稍后继续」的草稿态 |
+| 图片级举报的处置范围 | `imageId` 现在会单独把图片送入单图待审队列并由单图审核结案；但图集级举报仍以整集为处置单元，不会逐张拆分 |
+| 恢复密钥也必须备份 | 恢复密钥与 `adminInfo` 同目录；如果整个 `adminInfo/` 丢失、恢复密钥也没异地备份，且原图库密码不可用，仍然只能破坏性重置 |
+| 重置不自动清理密文 | `POST /library/reset` 只删除 `library_secrets`、把图片标记为 `rejected` 并清空缩略图路径；旧密文文件仍占磁盘，需要手工清理 `uploads/images` |
+| 旧实例升级后第一次解锁才生成恢复密钥 | 已锁死且没有原密码的实例无法补建恢复密钥，只能先重置；恢复密钥只能保护「未来」的密码不一致 |

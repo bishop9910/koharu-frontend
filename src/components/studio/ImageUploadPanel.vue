@@ -1,102 +1,218 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
-import type { UploadFileInfo } from 'naive-ui/es/upload'
+import {
+  PhArrowRight,
+  PhCheckCircle,
+  PhImages,
+  PhSpinnerGap,
+  PhUploadSimple,
+  PhWarningCircle,
+  PhX
+} from '@phosphor-icons/vue'
 import { uploadImage } from '@/api/image'
-import { getErrorMessage } from '@/utils/format'
+import { formatBytes, getErrorMessage } from '@/utils/format'
 
-const message = useMessage()
+interface PickedFile {
+  key: string
+  file: File
+  url: string
+}
+
 const router = useRouter()
+const message = useMessage()
 
+const files = ref<PickedFile[]>([])
 const uploading = ref(false)
-const uploadFiles = ref<UploadFileInfo[]>([])
+const progress = ref({ done: 0, total: 0 })
+const result = ref<{ success: number; failed: number } | null>(null)
+const dragging = ref(false)
+const inputRef = ref<HTMLInputElement | null>(null)
 
-async function handleUploadImages() {
-  const files = uploadFiles.value
-    .map((item) => item.file)
-    .filter((file): file is File => file instanceof File)
+const totalSize = computed(() => files.value.reduce((sum, item) => sum + item.file.size, 0))
+const canUpload = computed(() => files.value.length > 0 && !uploading.value)
 
-  if (!files.length) {
-    message.warning('请先选择图片')
-    return
+const ACCEPTED = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+
+function validate(file: File): string | null {
+  if (!ACCEPTED.includes(file.type)) return `${file.name}：仅支持 JPG、PNG、WebP、GIF`
+  if (file.size > 20 * 1024 * 1024) return `${file.name}：超过 20MB`
+  return null
+}
+
+function addFiles(list: FileList | File[]) {
+  result.value = null
+  const incoming = Array.from(list)
+  for (const file of incoming) {
+    if (files.value.length >= 20) {
+      message.warning('一次最多选择 20 张图片')
+      break
+    }
+    const invalid = validate(file)
+    if (invalid) {
+      message.warning(invalid)
+      continue
+    }
+    files.value.push({
+      key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      url: URL.createObjectURL(file)
+    })
   }
+}
 
+function onInputChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files) addFiles(input.files)
+  input.value = ''
+}
+
+function onDrop(event: DragEvent) {
+  dragging.value = false
+  if (event.dataTransfer?.files) addFiles(event.dataTransfer.files)
+}
+
+function removeFile(key: string) {
+  const target = files.value.find((item) => item.key === key)
+  if (target) URL.revokeObjectURL(target.url)
+  files.value = files.value.filter((item) => item.key !== key)
+}
+
+function clearAll() {
+  for (const item of files.value) URL.revokeObjectURL(item.url)
+  files.value = []
+}
+
+async function uploadAll() {
+  if (!canUpload.value) return
   uploading.value = true
+  progress.value = { done: 0, total: files.value.length }
+  result.value = null
+
   let success = 0
   let failed = 0
   let lastError: unknown
 
-  for (const file of files) {
+  const snapshot = [...files.value]
+  for (const item of snapshot) {
     const formData = new FormData()
-    formData.append('file', file)
+    formData.append('file', item.file)
     try {
       await uploadImage(formData)
       success++
+      removeFile(item.key)
     } catch (error) {
       failed++
       lastError = error
+    } finally {
+      progress.value = { done: success + failed, total: snapshot.length }
     }
   }
 
   uploading.value = false
-  uploadFiles.value = []
+  result.value = { success, failed }
+  clearAll()
 
-  if (success > 0) {
-    message.success(
-      failed > 0 ? `成功上传 ${success} 张，${failed} 张失败` : `已上传 ${success} 张，等待审核`
-    )
-    router.push({ name: 'my-images-pending' })
-    return
+  if (success > 0 && failed === 0) {
+    message.success(`已提交 ${success} 张图片，等待审核`)
+  } else if (success > 0) {
+    message.warning(`成功 ${success} 张，${failed} 张失败：${getErrorMessage(lastError, '上传失败')}`)
+  } else {
+    message.error(getErrorMessage(lastError, '图片上传失败'))
   }
-
-  message.error(getErrorMessage(lastError, '图片上传失败'))
 }
 
-function clearUploadFiles() {
-  if (uploading.value) return
-  uploadFiles.value = []
-}
+onBeforeUnmount(clearAll)
 </script>
 
 <template>
-  <section>
-    <div class="mb-4">
-      <h3 class="text-base font-semibold">上传图片</h3>
-      <p class="mt-1 text-sm text-gray-500">
-        支持单张或多张上传，提交后进入待审核列表。审核通过后可以加入图库。
-      </p>
+  <section class="surface p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div>
+        <h3 class="text-sm font-semibold text-ink">上传图片</h3>
+        <p class="mt-1 text-xs leading-5 text-muted">
+          支持 JPG、PNG、WebP、GIF，单张最大 20MB，一次最多 20 张。提交后进入待审核队列。
+        </p>
+      </div>
+      <RouterLink :to="{ name: 'my-images-pending' }" class="btn btn-ghost btn-sm">
+        查看待审核
+        <PhArrowRight :size="13" />
+      </RouterLink>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
-      <n-upload
-        v-model:file-list="uploadFiles"
+    <div
+      class="mt-4 rounded-xl border border-dashed p-4 text-center transition"
+      :class="dragging ? 'border-accent bg-accent-soft/60' : 'border-line-strong bg-paper/40'"
+      @dragover.prevent="dragging = true"
+      @dragleave.prevent="dragging = false"
+      @drop.prevent="onDrop"
+    >
+      <input
+        ref="inputRef"
+        type="file"
+        accept="image/jpeg,image/png,image/webp,image/gif"
         multiple
-        accept="image/*"
-        :default-upload="false"
-        :show-file-list="false"
-        :max="20"
-        :disabled="uploading"
-      >
-        <n-button :disabled="uploading">选择图片</n-button>
-      </n-upload>
-
-      <n-button
-        type="primary"
-        :loading="uploading"
-        :disabled="uploadFiles.length === 0"
-        @click="handleUploadImages"
-      >
-        {{ uploadFiles.length ? `上传 ${uploadFiles.length} 张` : '上传' }}
-      </n-button>
-
-      <n-button v-if="uploadFiles.length" quaternary :disabled="uploading" @click="clearUploadFiles">
-        清空
-      </n-button>
+        class="sr-only"
+        @change="onInputChange"
+      />
+      <PhUploadSimple :size="26" class="mx-auto text-muted" />
+      <p class="mt-2 text-xs text-ink-soft">把图片拖到这里，或</p>
+      <button type="button" class="btn btn-outline btn-sm mt-2" @click="inputRef?.click()">
+        选择图片
+      </button>
+      <p class="mt-2 text-[10px] text-muted">已选择 {{ files.length }} / 20 张 · {{ formatBytes(totalSize) }}</p>
     </div>
 
-    <p v-if="uploadFiles.length" class="mt-2 text-xs text-gray-400">
-      已选择 {{ uploadFiles.length }} 张图片
-    </p>
+    <div v-if="files.length" class="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+      <div v-for="item in files" :key="item.key" class="group relative aspect-square overflow-hidden rounded-lg border border-line bg-paper">
+        <img :src="item.url" :alt="item.file.name" class="size-full object-cover" />
+        <button
+          type="button"
+          class="absolute right-1 top-1 grid size-5 place-items-center rounded-full bg-black/55 text-white opacity-0 transition group-hover:opacity-100"
+          :disabled="uploading"
+          title="移除"
+          @click="removeFile(item.key)"
+        >
+          <PhX :size="11" weight="bold" />
+        </button>
+      </div>
+    </div>
+
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+      <button type="button" class="btn btn-accent btn-sm" :disabled="!canUpload" @click="uploadAll">
+        <PhSpinnerGap v-if="uploading" :size="13" class="animate-spin" />
+        <PhUploadSimple v-else :size="13" />
+        {{ uploading ? `上传中 ${progress.done}/${progress.total}` : files.length ? `上传 ${files.length} 张` : '上传' }}
+      </button>
+      <button
+        v-if="files.length && !uploading"
+        type="button"
+        class="btn btn-ghost btn-sm"
+        @click="clearAll"
+      >
+        清空
+      </button>
+    </div>
+
+    <div
+      v-if="result"
+      class="mt-4 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2.5 text-xs"
+      :class="result.failed ? 'border-warning/30 bg-warning-soft/50 text-warning' : 'border-success/25 bg-success-soft/60 text-success'"
+    >
+      <PhWarningCircle v-if="result.failed" :size="15" />
+      <PhCheckCircle v-else :size="15" />
+      <span>
+        本次提交 {{ result.success }} 张{{ result.failed ? `，${result.failed} 张失败` : '，等待审核' }}
+      </span>
+      <button
+        type="button"
+        class="ml-auto inline-flex items-center gap-1 text-[11px] underline-offset-2 hover:underline"
+        @click="router.push({ name: 'my-images-pending' })"
+      >
+        <PhImages :size="12" />
+        去待审核查看
+      </button>
+    </div>
   </section>
 </template>

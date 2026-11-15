@@ -1,73 +1,211 @@
-/* 1. 引入 Google Font（可选） */
 @import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap');
 
-/* 2. 核心导入 */
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* 3. 暗黑模式变体 */
 @custom-variant dark (&:is(.dark *));
 
-/* 4. 设计令牌（颜色、字体、圆角等） */
+/* ------------------------------------------------------------
+ * 设计语言：档案纸感 + 深墨 + 常磐绿
+ * 页面底色偏暖的灰纸白，卡片近白；正文墨色，强调色取低饱和深绿。
+ * 圆角克制、阴影极轻，让照片本身承担视觉重量。
+ * ---------------------------------------------------------- */
 @theme inline {
-  /* 字体 */
-  --font-sans: 'Geist', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Geist', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
   --font-heading: var(--font-sans);
 
-  /* 颜色系统（浅色模式默认） */
-  --color-background: oklch(1 0 0);
-  --color-foreground: oklch(0.145 0 0);
-  --color-card: oklch(1 0 0);
-  --color-card-foreground: oklch(0.145 0 0);
-  --color-popover: oklch(1 0 0);
-  --color-popover-foreground: oklch(0.145 0 0);
-  --color-primary: oklch(0.205 0 0);
-  --color-primary-foreground: oklch(0.985 0 0);
-  --color-secondary: oklch(0.97 0 0);
-  --color-secondary-foreground: oklch(0.205 0 0);
-  --color-muted: oklch(0.97 0 0);
-  --color-muted-foreground: oklch(0.556 0 0);
-  --color-accent: oklch(0.97 0 0);
-  --color-accent-foreground: oklch(0.205 0 0);
-  --color-destructive: oklch(0.577 0.245 27.325);
-  --color-destructive-foreground: oklch(0.985 0 0);
-  --color-border: oklch(0.922 0 0);
-  --color-input: oklch(0.922 0 0);
-  --color-ring: oklch(0.708 0 0);
+  --color-paper: #f5f4ef;
+  --color-surface: #fffefb;
+  --color-ink: #211f1c;
+  --color-ink-soft: #45423c;
+  --color-muted: #7b776d;
+  --color-line: #e4e0d6;
+  --color-line-strong: #cfc9bb;
+  --color-accent: #2f5d50;
+  --color-accent-hover: #3b6f60;
+  --color-accent-press: #23483e;
+  --color-accent-soft: #e8efea;
+  --color-accent-ink: #1e3f36;
+  --color-danger: #a8443c;
+  --color-danger-soft: #f6e8e6;
+  --color-warning: #8f6428;
+  --color-warning-soft: #f5eddc;
+  --color-success: #2f6b4f;
+  --color-success-soft: #e6f0e9;
 
-  /* 圆角 */
   --radius: 0.625rem;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
-
-  /* 阴影 */
-  --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
-  --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-  --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+  --radius-card: 14px;
 }
 
-/* 5. 自定义工具类（让 @apply border-border 等生效） */
-@layer utilities {
-  .border-border {
-    border-color: var(--color-border);
-  }
-  .bg-background {
-    background-color: var(--color-background);
-  }
-  .text-foreground {
-    color: var(--color-foreground);
-  }
-  /* 如果还有其他常用类，也可补全，但上面三个是 @layer base 中使用的 */
-}
-
-/* 6. 基础样式（你原本的 @layer base） */
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+  html {
+    scroll-behavior: smooth;
   }
+
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+
   body {
-    @apply bg-background text-foreground;
+    @apply bg-paper text-ink antialiased;
+    font-family: var(--font-sans);
+    font-feature-settings: 'cv11', 'ss01';
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: var(--color-accent);
+    color: #fff;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  img {
+    -webkit-user-drag: none;
+  }
+}
+
+@layer components {
+  .surface {
+    @apply rounded-[14px] border border-line bg-surface;
+    box-shadow: 0 1px 2px rgb(33 31 28 / 0.04);
+  }
+
+  .surface-flat {
+    @apply rounded-[14px] border border-line bg-surface;
+  }
+
+  .page-title {
+    @apply text-[26px] font-semibold leading-tight tracking-[-0.02em] text-ink;
+  }
+
+  .page-lede {
+    @apply mt-1.5 max-w-2xl text-sm leading-6 text-muted;
+  }
+
+  .btn {
+    @apply inline-flex shrink-0 items-center justify-center gap-2 rounded-lg text-sm font-medium transition-colors;
+  }
+
+  .btn:disabled {
+    @apply pointer-events-none opacity-45;
+  }
+
+  .btn-md {
+    @apply h-9 px-3.5;
+  }
+
+  .btn-sm {
+    @apply h-8 px-3 text-[13px];
+  }
+
+  .btn-lg {
+    @apply h-11 px-5;
+  }
+
+  .btn-primary {
+    @apply bg-ink text-white hover:bg-ink-soft;
+  }
+
+  .btn-accent {
+    @apply bg-accent text-white hover:bg-accent-hover active:bg-accent-press;
+  }
+
+  .btn-outline {
+    @apply border border-line-strong bg-surface text-ink-soft hover:border-ink/30 hover:text-ink;
+  }
+
+  .btn-ghost {
+    @apply text-muted hover:bg-ink/[0.05] hover:text-ink;
+  }
+
+  .btn-danger {
+    @apply bg-danger text-white hover:bg-[#93392f];
+  }
+
+  .chip {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-xs text-ink-soft;
+  }
+
+  .field-label {
+    @apply mb-1.5 block text-[13px] font-medium text-ink-soft;
+  }
+
+  .input-shell {
+    @apply w-full rounded-lg border border-line bg-surface px-3 text-sm text-ink placeholder:text-muted/70 focus:border-accent focus:outline-none;
+  }
+
+  .meta {
+    @apply text-xs text-muted;
+  }
+
+  .icon-btn {
+    @apply grid size-8 place-items-center rounded-lg text-ink-soft transition-colors hover:bg-ink/[0.06] hover:text-ink;
+  }
+
+  .link-quiet {
+    @apply text-accent underline-offset-4 transition-colors hover:text-accent-ink hover:underline;
+  }
+}
+
+@layer utilities {
+  .scrollbar-slim {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+
+  .scrollbar-slim::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .scrollbar-slim::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--color-line-strong);
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+/* Naive UI 细节对齐 */
+.n-button {
+  font-weight: 500;
+}
+
+.n-modal .n-card {
+  border-radius: 16px;
+}
+
+.n-popover {
+  --n-border-radius: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

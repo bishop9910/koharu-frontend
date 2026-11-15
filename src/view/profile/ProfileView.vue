@@ -1,24 +1,29 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useDialog, useMessage } from 'naive-ui'
-import type { UploadCustomRequestOptions } from 'naive-ui/es/upload'
+import { useMessage } from 'naive-ui'
+import {
+  PhArrowUpRight,
+  PhCheckCircle,
+  PhEnvelopeSimple,
+  PhImage,
+  PhSpinnerGap,
+  PhUserCircle
+} from '@phosphor-icons/vue'
 import { getCurrentUser, updateUser } from '@/api/users'
-import { deleteAvatar, uploadAvatar } from '@/api/avatars'
-import { useUserStore } from '@/stores/user'
-import { avatarImageUrl, withAccessToken } from '@/utils/media'
-import { formatDateTime, getErrorMessage } from '@/utils/format'
-import { ROLE_LABEL } from '@/enums/role'
 import type { User } from '@/api/types'
+import { useUserStore } from '@/stores/user'
+import { ROLE_LABEL, Role } from '@/enums/role'
+import { formatDate, getErrorMessage } from '@/utils/format'
+import AppPageHeader from '@/components/ui/AppPageHeader.vue'
+import LoadingBlock from '@/components/ui/LoadingBlock.vue'
+import StatusBadge from '@/components/ui/StatusBadge.vue'
+import UserAvatar from '@/components/ui/UserAvatar.vue'
 
 const message = useMessage()
-const dialog = useDialog()
 const userStore = useUserStore()
 
-const loading = ref(false)
+const loading = ref(true)
 const saving = ref(false)
-const avatarBusy = ref(false)
-const avatarFailed = ref(false)
-const avatarVersion = ref(0)
 const profile = ref<User | null>(null)
 
 const form = reactive({
@@ -27,12 +32,7 @@ const form = reactive({
   bio: ''
 })
 
-const avatarSrc = computed(() => {
-  if (!profile.value) return ''
-  const url = withAccessToken(avatarImageUrl(profile.value.id))
-  const separator = url.includes('?') ? '&' : '?'
-  return `${url}${separator}v=${avatarVersion.value}`
-})
+const isSuperAdmin = computed(() => profile.value?.role === Role.SUPER_ADMIN)
 
 const dirty = computed(() => {
   if (!profile.value) return false
@@ -43,6 +43,8 @@ const dirty = computed(() => {
   )
 })
 
+const avatarVersion = ref(0)
+
 function syncForm(user: User) {
   profile.value = user
   form.username = user.username
@@ -51,7 +53,8 @@ function syncForm(user: User) {
   userStore.setUserInfo({
     id: user.id,
     username: user.username,
-    role: user.role
+    role: user.role,
+    reviewExempt: user.reviewExempt
   })
 }
 
@@ -60,10 +63,9 @@ async function loadProfile() {
   try {
     const user = await getCurrentUser()
     syncForm(user)
-    avatarFailed.value = false
     avatarVersion.value++
-  } catch (error) {
-    message.error(getErrorMessage(error, '加载个人资料失败'))
+  } catch (err) {
+    message.error(getErrorMessage(err, '加载个人资料失败'))
   } finally {
     loading.value = false
   }
@@ -71,172 +73,190 @@ async function loadProfile() {
 
 async function handleSave() {
   if (!profile.value || saving.value || !dirty.value) return
-  saving.value = true
 
+  const username = form.username.trim()
+  const email = form.email.trim()
+  if (username.length < 3 || username.length > 50) {
+    message.warning('用户名长度为 3 到 50 个字符')
+    return
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    message.warning('请输入正确的邮箱地址')
+    return
+  }
+
+  saving.value = true
   try {
     const updated = await updateUser(profile.value.id, {
-      username: form.username.trim(),
-      email: form.email.trim(),
+      username,
+      email,
       bio: form.bio.trim()
     })
     syncForm(updated)
-    message.success('资料已更新')
-  } catch (error) {
-    message.error(getErrorMessage(error, '保存失败'))
+    message.success('资料已保存')
+  } catch (err) {
+    message.error(getErrorMessage(err, '保存失败'))
   } finally {
     saving.value = false
   }
 }
 
-async function handleUploadAvatar(options: UploadCustomRequestOptions) {
-  if (!profile.value) return
-  const { file, onFinish, onError } = options
-  if (!file.file) {
-    onError?.()
-    return
-  }
-
-  avatarBusy.value = true
-  try {
-    await uploadAvatar(profile.value.id, file.file as File)
-    message.success('头像已提交，审核通过后生效')
-    onFinish?.()
-    await loadProfile()
-  } catch (error) {
-    message.error(getErrorMessage(error, '头像上传失败'))
-    onError?.()
-  } finally {
-    avatarBusy.value = false
-  }
+function reset() {
+  if (profile.value) syncForm(profile.value)
 }
 
-function handleRemoveAvatar() {
-  if (!profile.value || avatarBusy.value) return
-
-  dialog.warning({
-    title: '删除头像',
-    content: '删除后头像会恢复为默认状态，确定继续吗？',
-    positiveText: '删除',
-    negativeText: '取消',
-    onPositiveClick: async () => {
-      avatarBusy.value = true
-      try {
-        await deleteAvatar(profile.value!.id)
-        message.success('头像已删除')
-        await loadProfile()
-      } catch (error) {
-        message.error(getErrorMessage(error, '删除头像失败'))
-      } finally {
-        avatarBusy.value = false
-      }
-    }
-  })
-}
-
-onMounted(() => {
-  void loadProfile()
-})
+onMounted(loadProfile)
 </script>
 
 <template>
-  <div class="h-full max-w-3xl overflow-y-auto">
-    <div class="mb-6">
-      <h2 class="text-xl font-semibold">个人资料</h2>
-      <p class="mt-1 text-sm text-gray-500">管理头像、用户名、邮箱和自我介绍。</p>
-    </div>
+  <div>
+    <AppPageHeader
+      title="个人资料"
+      description="管理公开显示的用户名、邮箱与自我介绍。用户名在站内唯一。"
+    />
 
-    <n-skeleton v-if="loading && !profile" text :repeat="6" />
+    <LoadingBlock v-if="loading" compact />
 
-    <template v-else-if="profile">
-      <section class="mb-8 flex flex-col gap-5 rounded-xl border p-5 sm:flex-row sm:items-center">
-        <div class="grid size-20 shrink-0 place-items-center overflow-hidden rounded-full bg-gray-100">
-          <img
-            v-if="avatarSrc && !avatarFailed"
-            :src="avatarSrc"
-            alt=""
-            class="size-full object-cover"
-            @error="avatarFailed = true"
-          />
-          <span v-else class="text-2xl font-medium text-gray-400">
-            {{ profile.username.slice(0, 1).toUpperCase() }}
-          </span>
-        </div>
-
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-base font-medium">{{ profile.username }}</span>
-            <n-tag size="small" :bordered="false">{{ ROLE_LABEL[profile.role] }}</n-tag>
-            <n-tag v-if="profile.reviewExempt" size="small" type="success" :bordered="false">
-              免审
-            </n-tag>
-          </div>
-          <p class="mt-1 text-sm text-gray-500">支持 JPG、PNG、WebP，提交后需要审核。</p>
-
-          <div class="mt-3 flex flex-wrap gap-2">
-            <n-upload
-              accept="image/*"
-              :show-file-list="false"
-              :custom-request="handleUploadAvatar"
-              :disabled="avatarBusy"
-            >
-              <n-button size="small" :loading="avatarBusy">更换头像</n-button>
-            </n-upload>
-            <n-button
-              size="small"
-              quaternary
-              type="error"
-              :disabled="avatarBusy || !profile.avatar"
-              @click="handleRemoveAvatar"
-            >
-              删除头像
-            </n-button>
-          </div>
-        </div>
-      </section>
-
-      <section>
-        <h3 class="mb-4 text-base font-semibold">基本资料</h3>
-        <n-form label-placement="top">
-          <n-form-item label="用户名">
-            <n-input v-model:value="form.username" :maxlength="50" placeholder="用户名" />
-          </n-form-item>
-
-          <n-form-item label="邮箱">
-            <n-input v-model:value="form.email" :maxlength="254" placeholder="邮箱" />
-          </n-form-item>
-
-          <n-form-item label="自我介绍">
-            <n-input
-              v-model:value="form.bio"
-              type="textarea"
-              :maxlength="500"
-              :autosize="{ minRows: 3, maxRows: 6 }"
-              placeholder="介绍一下自己"
+    <div v-else-if="profile" class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+      <div class="space-y-4">
+        <section class="surface p-5">
+          <div class="flex items-center gap-4">
+            <UserAvatar
+              :user-id="profile.id"
+              :name="profile.username"
+              :size="64"
+              :version="avatarVersion"
             />
-          </n-form-item>
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="truncate text-base font-semibold text-ink">{{ profile.username }}</h3>
+                <StatusBadge :label="ROLE_LABEL[profile.role]" tone="accent" />
+                <StatusBadge
+                  v-if="profile.emailVerified"
+                  label="邮箱已验证"
+                  tone="success"
+                  dot
+                />
+              </div>
+              <p class="mt-1 line-clamp-2 text-xs leading-5 text-muted">
+                {{ profile.bio || '还没有填写自我介绍。' }}
+              </p>
+            </div>
+          </div>
 
-          <div class="flex items-center gap-3">
-            <n-button type="primary" :loading="saving" :disabled="!dirty" @click="handleSave">
+          <div class="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
+            <RouterLink :to="{ name: 'avatar' }" class="btn btn-outline btn-sm">
+              <PhImage :size="14" />
+              管理头像
+            </RouterLink>
+            <RouterLink :to="{ name: 'sessions' }" class="btn btn-ghost btn-sm">
+              登录设备
+            </RouterLink>
+          </div>
+        </section>
+
+        <section class="surface p-5">
+          <h3 class="text-sm font-semibold text-ink">基本资料</h3>
+          <p class="mt-1 text-xs text-muted">资料修改会立即生效。</p>
+
+          <div class="mt-4 space-y-4">
+            <div>
+              <label class="field-label" for="profile-username">用户名</label>
+              <n-input
+                id="profile-username"
+                v-model:value="form.username"
+                :maxlength="50"
+                :disabled="isSuperAdmin"
+                placeholder="用户名"
+                class="mt-1"
+              />
+              <p v-if="isSuperAdmin" class="mt-1 text-[11px] text-muted">超级管理员的用户名不可修改。</p>
+            </div>
+
+            <div>
+              <label class="field-label" for="profile-email">邮箱</label>
+              <n-input
+                id="profile-email"
+                v-model:value="form.email"
+                :maxlength="254"
+                placeholder="邮箱"
+                class="mt-1"
+              />
+              <p class="mt-1 flex items-center gap-1 text-[11px] text-muted">
+                <PhEnvelopeSimple :size="12" />
+                {{ profile.emailVerified ? '邮箱已验证。' : '邮箱尚未验证。' }}
+              </p>
+            </div>
+
+            <div>
+              <label class="field-label" for="profile-bio">自我介绍</label>
+              <n-input
+                id="profile-bio"
+                v-model:value="form.bio"
+                type="textarea"
+                :maxlength="500"
+                :autosize="{ minRows: 3, maxRows: 6 }"
+                placeholder="介绍一下自己，最多 500 字"
+                class="mt-1"
+              />
+              <p class="mt-1 text-right text-[10px] text-muted">{{ form.bio.length }} / 500</p>
+            </div>
+          </div>
+
+          <div class="mt-4 flex items-center gap-2 border-t border-line pt-4">
+            <button type="button" class="btn btn-accent btn-sm" :disabled="saving || !dirty" @click="handleSave">
+              <PhSpinnerGap v-if="saving" :size="13" class="animate-spin" />
               保存修改
-            </n-button>
-            <n-button quaternary :disabled="!dirty" @click="profile && syncForm(profile)">重置</n-button>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" :disabled="!dirty" @click="reset">重置</button>
+            <span v-if="dirty" class="ml-auto text-[11px] text-warning">有未保存的修改</span>
           </div>
-        </n-form>
-      </section>
+        </section>
+      </div>
 
-      <section class="mt-8 border-t pt-6">
-        <h3 class="mb-3 text-base font-semibold">账号信息</h3>
-        <dl class="grid gap-3 text-sm sm:grid-cols-2">
-          <div class="flex justify-between gap-4 rounded-lg bg-gray-50 px-4 py-3">
-            <dt class="text-gray-500">注册时间</dt>
-            <dd>{{ formatDateTime(profile.createdAt) }}</dd>
+      <aside class="space-y-4">
+        <section class="surface p-5">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-ink">
+            <PhUserCircle :size="16" class="text-accent" />
+            账号信息
+          </h3>
+          <dl class="mt-4 space-y-3 text-xs">
+            <div>
+              <dt class="text-muted">用户 ID</dt>
+              <dd class="mt-0.5 break-all font-mono text-[11px] text-ink-soft">{{ profile.id }}</dd>
+            </div>
+            <div>
+              <dt class="text-muted">角色</dt>
+              <dd class="mt-1 flex flex-wrap gap-1.5">
+                <StatusBadge :label="ROLE_LABEL[profile.role]" tone="accent" />
+                <StatusBadge v-if="profile.reviewExempt" label="自审豁免" tone="success" />
+              </dd>
+            </div>
+            <div class="flex justify-between gap-3">
+              <dt class="text-muted">注册时间</dt>
+              <dd class="text-ink">{{ formatDate(profile.createdAt) }}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="surface-flat p-5">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-ink">
+            <PhCheckCircle :size="16" class="text-accent" />
+            账号安全
+          </h3>
+          <p class="mt-2 text-xs leading-5 text-muted">定期更换密码，并检查登录设备是否都是本人操作。</p>
+          <div class="mt-3 space-y-2">
+            <RouterLink :to="{ name: 'password' }" class="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink transition hover:border-line-strong">
+              修改密码
+              <PhArrowUpRight :size="13" class="text-muted" />
+            </RouterLink>
+            <RouterLink :to="{ name: 'sessions' }" class="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-xs text-ink transition hover:border-line-strong">
+              登录设备
+              <PhArrowUpRight :size="13" class="text-muted" />
+            </RouterLink>
           </div>
-          <div class="flex justify-between gap-4 rounded-lg bg-gray-50 px-4 py-3">
-            <dt class="text-gray-500">最近更新</dt>
-            <dd>{{ formatDateTime(profile.updatedAt) }}</dd>
-          </div>
-        </dl>
-      </section>
-    </template>
+        </section>
+      </aside>
+    </div>
   </div>
 </template>

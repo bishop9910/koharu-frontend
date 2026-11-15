@@ -1,221 +1,187 @@
 <script setup lang="ts">
-import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
-import { NIcon, useMessage, type ImageRenderToolbarProps } from 'naive-ui'
+import { computed, onMounted, ref } from 'vue'
+import { useDialog, useMessage } from 'naive-ui'
+import {
+  PhDownloadSimple,
+  PhSpinnerGap,
+  PhTrash,
+  PhUploadSimple
+} from '@phosphor-icons/vue'
 import { deleteImage, getMyImages } from '@/api/image'
 import type { MyImageListItem } from '@/api/types'
 import { ImageStatus } from '@/enums/status'
-import { imageThumbnailUrl, withAccessToken } from '@/utils/media'
+import { imagePreviewUrl } from '@/utils/media'
 import { getErrorMessage } from '@/utils/format'
-import PhoebeLoader from '@/components/feedback/PhoebeLoader.vue'
-import phoebe from '@/assets/phoebe.png'
-import DeleteSvg from '@/icon/Delete.svg?raw'
+import { downloadSingleImage } from '@/utils/download'
+import AppPageHeader from '@/components/ui/AppPageHeader.vue'
+import EmptyState from '@/components/ui/EmptyState.vue'
+import LoadingBlock from '@/components/ui/LoadingBlock.vue'
+import ImageLightbox from '@/components/gallery/ImageLightbox.vue'
 
 const message = useMessage()
-const view = ref<HTMLDivElement>()
-const viewWidth = ref(0)
-const viewHeight = ref(0)
-const scrollTop = ref(0)
-const buffer = 3
-const imgWidth = 130
-const imgHeight = 130
-const gap = 12
-const pad = 16
+const dialog = useDialog()
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-let resizeObserver: ResizeObserver | null = null
 const photos = ref<MyImageListItem[]>([])
 const loading = ref(true)
-const deleteLoad = ref(false)
+const error = ref('')
+const lightboxIndex = ref<number | null>(null)
+const downloadingId = ref('')
+const deletingId = ref('')
 
-let page = 1
-const limit = 90
-const status = ImageStatus.PENDING
+const lightboxImages = computed(() =>
+  photos.value.map((image) => ({
+    id: image.id,
+    filename: image.filename,
+    status: image.status
+  }))
+)
 
-async function getList() {
+async function load() {
+  loading.value = true
+  error.value = ''
   try {
+    const all: MyImageListItem[] = []
+    let page = 1
     while (true) {
-      const result = await getMyImages({ page, limit, status })
-      if (result.data.length === 0) break
-      photos.value.push(...result.data)
-      page++
-      await sleep(100)
+      const result = await getMyImages({ page, limit: 100, status: ImageStatus.PENDING })
+      all.push(...result.data)
+      if (result.data.length < 100) break
+      page += 1
     }
-  } catch (error) {
-    message.error(getErrorMessage(error, '加载投稿失败'))
+    photos.value = all
+  } catch (err) {
+    error.value = getErrorMessage(err, '加载待审核投稿失败')
   } finally {
     loading.value = false
   }
 }
 
-const rowHeight = imgHeight + gap
-const columnWidth = imgWidth + gap
-
-const cols = computed<number>(() => {
-  const available = viewWidth.value - pad * 2
-  if (available <= 0) return 1
-  return Math.max(1, Math.floor((available + gap) / columnWidth))
-})
-
-const rows = computed(() => Math.ceil(photos.value.length / cols.value))
-
-const totalHeight = computed(() => {
-  if (rows.value <= 0) return 0
-  return rows.value * rowHeight - gap
-})
-
-const range = computed(() => {
-  const firstRow = Math.max(0, Math.floor(scrollTop.value / rowHeight))
-  const lastRow = Math.max(0, Math.floor((scrollTop.value + viewHeight.value) / rowHeight))
-  const startRow = Math.max(0, firstRow - buffer)
-  const endRow = Math.min(Math.max(0, rows.value - 1), lastRow + buffer)
-  const start = Math.min(photos.value.length, Math.max(0, startRow * cols.value))
-  const end = Math.min(photos.value.length, Math.max(start, (endRow + 1) * cols.value))
-  return { start, end, offset: startRow * rowHeight }
-})
-
-const visibleItems = computed(() => {
-  const { start, end } = range.value
-  const items: { id: string }[] = []
-  for (let i = start; i < end; i++) {
-    const photo = photos.value[i]
-    if (!photo) break
-    items.push({ id: photo.id })
-  }
-  return items
-})
-
-let ticking = false
-function onScroll() {
-  if (ticking) return
-  ticking = true
-  requestAnimationFrame(() => {
-    if (view.value) scrollTop.value = view.value.scrollTop
-    ticking = false
-  })
+function open(image: MyImageListItem) {
+  const index = photos.value.findIndex((item) => item.id === image.id)
+  if (index >= 0) lightboxIndex.value = index
 }
 
-function getPreviewSource() {
-  const element = document.querySelector<HTMLImageElement>(
-    '.n-image-preview-container img.n-image-preview'
-  )
-  return element?.getAttribute('src') ?? ''
-}
-
-function getPreviewId() {
-  return getPreviewSource().match(/\/images\/([^/?#]+)\//)?.[1]
-}
-
-async function handleDelete() {
-  if (deleteLoad.value) return
-  const imageId = getPreviewId()
-  if (!imageId) {
-    message.warning('未找到当前预览图片')
-    return
-  }
-
-  deleteLoad.value = true
+async function handleDownload(image: { id: string; filename?: string; status?: string }) {
+  if (downloadingId.value) return
+  downloadingId.value = image.id
   try {
-    await deleteImage(imageId)
-    message.success('删除成功')
-    setTimeout(() => window.location.reload(), 300)
-  } catch (error) {
-    message.error(getErrorMessage(error, '删除失败'))
+    await downloadSingleImage({
+      id: image.id,
+      filename: image.filename || 'image',
+      status: image.status
+    })
+  } catch (err) {
+    message.error(getErrorMessage(err, '下载失败'))
   } finally {
-    deleteLoad.value = false
+    downloadingId.value = ''
   }
 }
 
-const renderToolbar = ({ nodes }: ImageRenderToolbarProps) => {
-  const remove = h(NIcon, {
-    class: 'n-base-icon',
-    innerHTML: DeleteSvg,
-    title: '删除图片',
-    onClick: () => {
-      void handleDelete()
+function remove(image: MyImageListItem) {
+  dialog.warning({
+    title: '删除投稿',
+    content: `确认删除「${image.filename}」？删除后无法恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      deletingId.value = image.id
+      try {
+        await deleteImage(image.id)
+        photos.value = photos.value.filter((item) => item.id !== image.id)
+        message.success('已删除')
+      } catch (err) {
+        message.error(getErrorMessage(err, '删除失败'))
+      } finally {
+        deletingId.value = ''
+      }
     }
   })
-
-  return [
-    nodes.rotateCounterclockwise,
-    nodes.rotateClockwise,
-    nodes.resizeToOriginalSize,
-    nodes.zoomOut,
-    nodes.zoomIn,
-    remove,
-    nodes.close
-  ]
 }
 
-onMounted(() => {
-  void getList()
-  const element = view.value
-  if (!element) return
-  viewWidth.value = element.clientWidth
-  viewHeight.value = element.clientHeight
-  resizeObserver = new ResizeObserver(() => {
-    viewWidth.value = element.clientWidth
-    viewHeight.value = element.clientHeight
-  })
-  resizeObserver.observe(element)
-})
-
-onBeforeUnmount(() => {
-  resizeObserver?.disconnect()
-})
+onMounted(load)
 </script>
 
 <template>
-  <div
-    ref="view"
-    class="relative flex-1 min-h-0 overflow-x-hidden overflow-y-auto rounded border py-1 [contain:layout_paint] [overflow-anchor:none]"
-    @scroll.passive="onScroll"
-  >
-    <div class="pointer-events-none w-px" :style="{ height: totalHeight + 'px' }"></div>
-    <div
-      class="absolute top-0 right-0 left-0 grid justify-center gap-[12px] [will-change:transform]"
-      :style="{
-        transform: `translate3d(0, ${range.offset}px, 0)`,
-        gridTemplateColumns: `repeat(${cols}, ${imgWidth}px)`
-      }"
-    >
-      <n-image-group :render-toolbar="renderToolbar">
-        <n-image
-          v-for="item in visibleItems"
-          :key="item.id"
-          alt="加载失败"
-          class="rounded-lg p-0.5"
-          object-fit="cover"
-          :width="imgWidth"
-          :height="imgHeight"
-          :img-props="{
-            style: 'width: 130px; height: 130px; object-fit: cover; display: block; border-radius: 6px;'
-          }"
-          :src="withAccessToken(imageThumbnailUrl(item.id))"
-        >
-          <template #placeholder>
-            <PhoebeLoader :size="126" />
-          </template>
-          <template #error>
-            <PhoebeLoader :size="96" still />
-          </template>
-        </n-image>
-      </n-image-group>
+  <div>
+    <AppPageHeader title="待审核投稿" description="通过审核后，图片才会出现在公开图库和可归档列表中。">
+      <template #meta>
+        <p class="mt-2 text-xs text-muted">共 {{ photos.length }} 张待审核</p>
+      </template>
+      <template #actions>
+        <RouterLink :to="{ name: 'studio' }" class="btn btn-primary btn-sm">
+          <PhUploadSimple :size="15" weight="bold" />
+          上传图片
+        </RouterLink>
+      </template>
+    </AppPageHeader>
+
+    <LoadingBlock v-if="loading" compact />
+
+    <div v-else-if="error" class="surface px-6 py-12 text-center">
+      <p class="text-sm text-ink">{{ error }}</p>
+      <button type="button" class="btn btn-outline btn-sm mt-4" @click="load">重新加载</button>
     </div>
 
-    <div
-      v-if="!loading && photos.length === 0"
-      class="absolute inset-0 z-10 flex items-center justify-center bg-white"
+    <EmptyState
+      v-else-if="photos.length === 0"
+      title="没有待审核的投稿"
+      description="上传新作品后会在这里等待审核，审核通过即可归档进图集。"
     >
-      <n-empty description="暂无待审核投稿" class="py-10">
-        <template #icon>
-          <img :src="phoebe" alt="" class="size-[72px] object-contain" />
-        </template>
-        <template #extra>
-          <RouterLink :to="{ name: 'studio' }">
-            <n-button text type="primary">去上传图片</n-button>
-          </RouterLink>
-        </template>
-      </n-empty>
+      <RouterLink :to="{ name: 'studio' }" class="btn btn-primary btn-sm">去创作中心</RouterLink>
+    </EmptyState>
+
+    <div v-else class="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
+      <div
+        v-for="image in photos"
+        :key="image.id"
+        class="group relative aspect-[4/3] cursor-zoom-in overflow-hidden rounded-lg border border-line bg-paper"
+        role="button"
+        tabindex="0"
+        :aria-label="`预览 ${image.filename}`"
+        @click="open(image)"
+        @keydown.enter="open(image)"
+      >
+        <img
+          :src="imagePreviewUrl(image.id)"
+          :alt="image.filename"
+          class="size-full object-cover transition duration-300 group-hover:scale-[1.02]"
+          loading="lazy"
+        />
+        <span
+          class="absolute left-2 top-2 rounded bg-warning-soft/95 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+        >
+          待审
+        </span>
+
+        <div class="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-black/60 to-transparent px-2 pb-2 pt-8">
+          <p class="min-w-0 truncate text-[11px] text-white/90">{{ image.filename }}</p>
+          <div class="flex shrink-0 gap-1">
+            <button
+              type="button"
+              class="grid size-7 place-items-center rounded-md border border-white/20 bg-black/35 text-white transition hover:bg-black/60"
+              aria-label="下载原图"
+              @click.stop="handleDownload(image)"
+            >
+              <PhSpinnerGap v-if="downloadingId === image.id" :size="14" class="animate-spin" />
+              <PhDownloadSimple v-else :size="14" weight="bold" />
+            </button>
+            <button
+              type="button"
+              class="grid size-7 place-items-center rounded-md border border-white/20 bg-black/35 text-white transition hover:bg-danger"
+              aria-label="删除投稿"
+              @click.stop="remove(image)"
+            >
+              <PhTrash :size="14" />
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
+
+    <ImageLightbox
+      v-model:index="lightboxIndex"
+      :images="lightboxImages"
+      @download="handleDownload"
+    />
   </div>
 </template>

@@ -1,5 +1,6 @@
 import http from '@/utils/request'
 import type {
+  AvatarSubmissionInfo,
   MessageResponse,
   Paginated,
   PaginationQuery,
@@ -32,6 +33,10 @@ export function getPendingAvatarStream(userId: string, accessToken?: string) {
     responseType: 'blob',
     params: accessToken ? { access_token: accessToken } : undefined
   })
+}
+
+export function getAvatarSubmission(userId: string) {
+  return http.get<AvatarSubmissionInfo>(`/avatars/${userId}/submission`)
 }
 
 export function deleteAvatar(userId: string) {

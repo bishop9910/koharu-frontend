@@ -11,7 +11,7 @@ paths:
             application/json:
               schema:
                 type: string
-                example: 'Welcome to<br/>koharu backend<br/>version: 0.1.0'
+                example: 'Welcome to<br/>koharu backend<br/>version: 0.1.4'
       tags:
         - app
   /api/auth/public-key:
@@ -192,6 +192,106 @@ paths:
       summary: 刷新 Access Token
       tags:
         - auth
+  /api/auth/logout:
+    post:
+      description: 撤销当前 Access Token 对应的会话，并清除登录 Cookie
+      operationId: AuthController_logout
+      parameters: []
+      responses:
+        '200':
+          description: 已退出登录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 已退出登录
+        '401':
+          description: 未提供有效的 Access Token
+      security:
+        - bearer: []
+      summary: 退出当前设备
+      tags:
+        - auth
+  /api/auth/sessions:
+    get:
+      description: 返回当前账号的全部会话（含已撤销/已过期），`current=true` 表示当前请求使用的设备
+      operationId: AuthController_sessions
+      parameters: []
+      responses:
+        '200':
+          description: 会话列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SessionItemDto'
+        '401':
+          description: 未提供有效的 Access Token
+      security:
+        - bearer: []
+      summary: 查看登录设备
+      tags:
+        - auth
+  /api/auth/sessions/{id}:
+    delete:
+      description: 只能撤销自己的会话；撤销后该设备的 access/refresh/reauth 令牌全部失效
+      operationId: AuthController_revokeSession
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 会话已撤销
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 会话已撤销
+        '401':
+          description: 未提供有效的 Access Token
+        '404':
+          description: 会话不存在或已失效
+      security:
+        - bearer: []
+      summary: 撤销指定设备会话
+      tags:
+        - auth
+  /api/auth/sessions/revoke-others:
+    post:
+      description: 保留当前设备，撤销该账号在其它设备上的全部有效会话
+      operationId: AuthController_revokeOtherSessions
+      parameters: []
+      responses:
+        '200':
+          description: 已撤销其它设备会话
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 已撤销其它设备会话
+                  revoked:
+                    type: number
+                    example: 2
+        '401':
+          description: 未提供有效的 Access Token
+      security:
+        - bearer: []
+      summary: 撤销其它设备会话
+      tags:
+        - auth
   /api/users:
     post:
       description: 创建账号，默认角色为 USER，成功后需前往 /auth/login 登录
@@ -204,8 +304,8 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateUserDto'
       responses:
-        '200':
-          description: 注册成功，返回脱敏后的用户信息（不包含密码）
+        '201':
+          description: 注册成功，返回脱敏后的用户信息（不包含密码与令牌版本）
           content:
             application/json:
               schema:
@@ -218,7 +318,7 @@ paths:
       tags:
         - users
     get:
-      description: 仅限审核员及以上角色访问
+      description: 仅限审核员及以上角色访问；只返回当前角色可管理的下级用户，审核员看不到管理员/超级管理员，避免批量拿到高权限账号邮箱
       operationId: UserController_findAll
       parameters:
         - name: page
@@ -240,6 +340,12 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
       responses:
         '200':
           description: 分页用户列表
@@ -264,6 +370,10 @@ paths:
                   totalPages:
                     type: number
                     example: 8
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
         '401':
           description: 未提供有效的 Token
         '403':
@@ -406,7 +516,7 @@ paths:
       tags:
         - users
     patch:
-      description: 本人可修改用户名/邮箱/简介；管理员可修改下级用户的邮箱/简介（不能改他人用户名）
+      description: 本人可修改用户名/邮箱/简介；管理员可修改下级用户的邮箱/简介（不能改他人用户名）；emailVerified 仅管理员及以上可修改
       operationId: UserController_update
       parameters:
         - name: id
@@ -533,7 +643,7 @@ paths:
                   type: string
                   format: binary
       responses:
-        '200':
+        '201':
           description: 上传成功，返回图片信息及缩略图链接
           content:
             application/json:
@@ -579,6 +689,13 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标
+          schema:
+            example: eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9
+            type: string
         - name: status
           required: false
           in: query
@@ -614,6 +731,10 @@ paths:
                   totalPages:
                     type: number
                     example: 6
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
         '403':
           description: 非审核员尝试按审核状态筛选
       summary: 分页获取图片列表
@@ -721,6 +842,13 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标
+          schema:
+            example: eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9
+            type: string
         - name: status
           required: false
           in: query
@@ -756,6 +884,10 @@ paths:
                   totalPages:
                     type: number
                     example: 1
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
       security:
         - bearer: []
       summary: 分页获取我的投稿
@@ -785,6 +917,13 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标
+          schema:
+            example: eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9
+            type: string
       responses:
         '200':
           description: 待审核图片分页列表
@@ -809,6 +948,10 @@ paths:
                   totalPages:
                     type: number
                     example: 1
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
         '403':
           description: 权限不足：需要 MODERATOR 及以上角色
       security:
@@ -914,7 +1057,7 @@ paths:
           in: query
           description: 过期时间戳 (毫秒)
           schema:
-            example: 1793544227172
+            example: 1794831490474
             type: string
         - name: access_token
           required: false
@@ -1028,6 +1171,9 @@ paths:
                   activeVersion:
                     type: number
                     description: 当前活跃的数据密钥版本
+                  recoveryKeyConfigured:
+                    type: boolean
+                    description: 是否已配置恢复密钥；为 false 时 /library/recover 不可用
                   rotation:
                     type: object
                     properties:
@@ -1119,6 +1265,9 @@ paths:
                   activeVersion:
                     type: number
                     description: 当前活跃的数据密钥版本
+                  recoveryKeyConfigured:
+                    type: boolean
+                    description: 是否已配置恢复密钥；为 false 时 /library/recover 不可用
                   rotation:
                     type: object
                     properties:
@@ -1148,6 +1297,152 @@ paths:
       security:
         - bearer: []
       summary: 手动解锁图库 (管理员及以上)
+      tags:
+        - library
+  /api/library/recover:
+    post:
+      description: 当 adminInfo/info.json 中的图库密码丢失或与数据库不一致、进程已经锁定时使用。恢复密钥在初始化/改密码时生成，保存在 adminInfo/library-recovery.key（权限 0600）。不重加密图片：数据密钥本身不变，只是用新密码重新包裹。需要 X-Reauth-Token。
+      operationId: LibraryController_recover
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecoverLibraryDto'
+      responses:
+        '200':
+          description: 图库已解锁，密码已更新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 图库已通过恢复密钥解锁，密码已更新
+                  activeVersion:
+                    type: number
+                    example: 1
+                  recoveryKeyConfigured:
+                    type: boolean
+                    example: true
+        '400':
+          description: 未配置恢复密钥 / 恢复密钥不正确 / 与当前图库不匹配
+        '401':
+          description: 未登录、Access Token 无效或缺少再认证票据
+        '403':
+          description: 权限不足：需要 SUPER_ADMIN
+      security:
+        - bearer: []
+      summary: 用恢复密钥解锁并更新密码 (超级管理员)
+      tags:
+        - library
+  /api/library/password/force:
+    post:
+      description: 只在图库当前已解锁时可用：服务内存里已有数据密钥，直接把同一批数据密钥用新密码重新包裹，不需要旧密码，也不重加密图片。若进程已经锁定，请改用 /library/recover 或 /library/reset。需要 X-Reauth-Token。
+      operationId: LibraryController_forceChangePassword
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForceLibraryPasswordDto'
+      responses:
+        '200':
+          description: 密码已强制更新
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 图库密码已强制更新；旧密码立即失效，图片文件未重新加密
+                  activeVersion:
+                    type: number
+                    example: 2
+        '400':
+          description: 图库处于锁定状态或没有可用数据密钥
+        '401':
+          description: 未登录、Access Token 无效或缺少再认证票据
+        '403':
+          description: 权限不足：需要 SUPER_ADMIN
+      security:
+        - bearer: []
+      summary: 运行中强制改密 (超级管理员)
+      tags:
+        - library
+  /api/library/recovery-key:
+    post:
+      description: 仅在已解锁时可用。新恢复密钥只在本响应中返回一次，同时写入 adminInfo/library-recovery.key；旧恢复密钥立即失效。需要 X-Reauth-Token。
+      operationId: LibraryController_rotateRecoveryKey
+      parameters: []
+      responses:
+        '200':
+          description: 恢复密钥已重新生成
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recoveryKey:
+                    type: string
+                    description: 新的恢复密钥，仅返回一次
+                  path:
+                    type: string
+                    example: D:\...\adminInfo\library-recovery.key
+                  message:
+                    type: string
+        '400':
+          description: 图库处于锁定状态
+        '401':
+          description: 未登录、Access Token 无效或缺少再认证票据
+        '403':
+          description: 权限不足：需要 SUPER_ADMIN
+      security:
+        - bearer: []
+      summary: 重新生成恢复密钥 (超级管理员)
+      tags:
+        - library
+  /api/library/reset:
+    post:
+      description: 删除旧密钥材料并生成全新图库密码/数据密钥。旧图片文件保留，但永远无法解密，统一标记为 rejected。图库当前已解锁时必须显式传 force=true。需要 X-Reauth-Token。
+      operationId: LibraryController_reset
+      parameters: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetLibraryDto'
+      responses:
+        '200':
+          description: 图库已重置
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 图库已重置，旧图片已标记为不可用；请保存新的图库密码和恢复密钥
+                  activeVersion:
+                    type: number
+                    example: 1
+                  resetImages:
+                    type: boolean
+                    example: true
+        '400':
+          description: 当前已解锁但未传 force=true，或确认字符串不正确
+        '401':
+          description: 未登录、Access Token 无效或缺少再认证票据
+        '403':
+          description: 权限不足：需要 SUPER_ADMIN
+      security:
+        - bearer: []
+      summary: 破坏性重置图库 (超级管理员)
       tags:
         - library
   /api/review-exemptions:
@@ -1383,6 +1678,11 @@ paths:
                         type: string
                         format: date-time
                     description: 通过时为新当前头像的标识；拒绝时（或头像记录不落库时）为 null
+                  rejectReason:
+                    type: string
+                    nullable: true
+                    description: 拒绝原因；通过时为 null/缺省
+                    example: 头像包含违规内容
         '400':
           description: 拒绝时必须提供原因，或审核状态非法
         '403':
@@ -1418,6 +1718,13 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标
+          schema:
+            example: eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9
+            type: string
       responses:
         '200':
           description: 待审核头像分页列表
@@ -1466,11 +1773,67 @@ paths:
                   totalPages:
                     type: number
                     example: 1
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
         '403':
           description: 权限不足：需要 MODERATOR 及以上角色
       security:
         - bearer: []
       summary: 获取待审核头像队列 (审核员及以上)
+      tags:
+        - avatars
+  /api/avatars/{userId}/submission:
+    get:
+      description: 本人或审核员及以上可查；包含审核状态与拒绝原因，头像被拒后用于向用户展示原因
+      operationId: AvatarController_findLatestSubmission
+      parameters:
+        - name: userId
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 最近一次头像投稿
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submissionId:
+                    type: string
+                    format: uuid
+                  userId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                      - pending
+                      - approved
+                      - rejected
+                    example: rejected
+                  rejectReason:
+                    type: string
+                    nullable: true
+                    example: 头像包含违规内容
+                  createdAt:
+                    type: string
+                    format: date-time
+                  updatedAt:
+                    type: string
+                    format: date-time
+        '401':
+          description: 未提供有效的 Token
+        '403':
+          description: 无权查看其他用户的头像投稿记录
+        '404':
+          description: 该用户没有头像投稿记录
+      security:
+        - bearer: []
+      summary: 查询用户最近一次头像投稿
       tags:
         - avatars
   /api/avatars/{userId}/pending/image:
@@ -1569,7 +1932,7 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateAlbumDto'
       responses:
-        '200':
+        '201':
           description: 创建成功，返回图集详情
           content:
             application/json:
@@ -1585,7 +1948,7 @@ paths:
       tags:
         - albums
     get:
-      description: 公开图集游客可见；私有图集只出现在本人的列表里（审核员及以上可在详情接口按 id 直接访问）
+      description: 公开图集游客可见；私有、待评审、已驳回的图集只出现在本人（或审核员及以上）的列表里
       operationId: AlbumController_findAll
       parameters:
         - name: page
@@ -1607,30 +1970,19 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
       responses:
         '200':
           description: 图集分页列表
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AlbumSummaryDto'
-                  total:
-                    type: number
-                    example: 12
-                  page:
-                    type: number
-                    example: 1
-                  limit:
-                    type: number
-                    example: 20
-                  totalPages:
-                    type: number
-                    example: 1
+                $ref: '#/components/schemas/AlbumListDto'
       summary: 分页获取图集列表
       tags:
         - albums
@@ -1676,36 +2028,109 @@ paths:
             default: 20
             example: 20
             type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
       responses:
         '200':
           description: 搜索结果分页列表
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AlbumSummaryDto'
-                  total:
-                    type: number
-                    example: 3
-                  page:
-                    type: number
-                    example: 1
-                  limit:
-                    type: number
-                    example: 20
-                  totalPages:
-                    type: number
-                    example: 1
+                $ref: '#/components/schemas/AlbumListDto'
       summary: 搜索图集
+      tags:
+        - albums
+  /api/albums/favorites:
+    get:
+      description: 分页返回当前用户收藏的图集，按收藏时间倒序；已不可见的图集不会出现
+      operationId: AlbumController_findFavorites
+      parameters:
+        - name: page
+          required: false
+          in: query
+          description: 页码 (从 1 开始)
+          schema:
+            minimum: 1
+            default: 1
+            example: 1
+            type: number
+        - name: limit
+          required: false
+          in: query
+          description: 每页数量
+          schema:
+            minimum: 1
+            maximum: 100
+            default: 20
+            example: 20
+            type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 收藏图集分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumListDto'
+      security:
+        - bearer: []
+      summary: 我的收藏夹
+      tags:
+        - albums
+  /api/albums/liked:
+    get:
+      description: 分页返回当前用户点赞的图集，按点赞时间倒序
+      operationId: AlbumController_findLiked
+      parameters:
+        - name: page
+          required: false
+          in: query
+          description: 页码 (从 1 开始)
+          schema:
+            minimum: 1
+            default: 1
+            example: 1
+            type: number
+        - name: limit
+          required: false
+          in: query
+          description: 每页数量
+          schema:
+            minimum: 1
+            maximum: 100
+            default: 20
+            example: 20
+            type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 点赞图集分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumListDto'
+      security:
+        - bearer: []
+      summary: 我点赞的图集
       tags:
         - albums
   /api/albums/{id}:
     get:
-      description: 包含完整图片与标签；私有图集仅本人或审核员及以上可访问，其余返回 404
+      description: 包含完整图片与标签；私有、待评审、已驳回的图集仅本人或审核员及以上可访问，其余返回 404
       operationId: AlbumController_findOne
       parameters:
         - name: id
@@ -1721,7 +2146,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AlbumDetailDto'
         '404':
-          description: 图集不存在，或私有图集对当前用户不可见
+          description: 图集不存在，或图集对当前用户不可见
       summary: 获取图集详情
       tags:
         - albums
@@ -1821,7 +2246,7 @@ paths:
         - albums
   /api/albums/{id}/images:
     post:
-      description: 仅可归档已过审的图片；本人只能归档自己的图片
+      description: 可归档已过审图片，或图集创建者自己的待审图片；归档待审图片会把图集自动送进整集评审；已拒绝的图片不可归档
       operationId: AlbumController_addImages
       parameters:
         - name: id
@@ -1843,7 +2268,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AlbumDetailDto'
         '400':
-          description: 图片不存在或未过审
+          description: 图片不存在、已被拒绝，或待审图片不属于图集创建者
         '401':
           description: 未提供有效的 Token
         '403':
@@ -1888,6 +2313,416 @@ paths:
       summary: 从图集移除图片
       tags:
         - albums
+  /api/albums/{id}/like:
+    post:
+      description: 幂等：已点赞时重复调用仍返回当前点赞/收藏统计
+      operationId: AlbumController_like
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 点赞后的统计信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReactionDto'
+        '404':
+          description: 图集不存在或对当前用户不可见
+      security:
+        - bearer: []
+      summary: 点赞图集
+      tags:
+        - albums
+    delete:
+      description: 幂等：未点赞时调用也返回成功
+      operationId: AlbumController_unlike
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 取消后的统计信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReactionDto'
+      security:
+        - bearer: []
+      summary: 取消点赞
+      tags:
+        - albums
+  /api/albums/{id}/favorite:
+    post:
+      description: 幂等：已收藏时重复调用仍返回当前统计
+      operationId: AlbumController_favorite
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 收藏后的统计信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReactionDto'
+        '404':
+          description: 图集不存在或对当前用户不可见
+      security:
+        - bearer: []
+      summary: 收藏图集
+      tags:
+        - albums
+    delete:
+      description: 幂等：未收藏时调用也返回成功
+      operationId: AlbumController_unfavorite
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 取消后的统计信息
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReactionDto'
+      security:
+        - bearer: []
+      summary: 取消收藏
+      tags:
+        - albums
+  /api/albums/{id}/reports:
+    post:
+      description: USER 及以上可举报；不能举报自己的图集；同一用户对同一图集仅可保留一条待核实举报
+      operationId: AlbumController_report
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAlbumReportDto'
+      responses:
+        '201':
+          description: 举报已提交
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 举报已提交，等待审核员核实
+                  report:
+                    $ref: '#/components/schemas/AlbumReportItemDto'
+        '400':
+          description: 不能举报自己的图集
+        '409':
+          description: 已有一条待核实的举报
+      security:
+        - bearer: []
+      summary: 举报图集
+      tags:
+        - albums
+  /api/albums/{id}/submit-review:
+    post:
+      description: 仅图集所有者可提交；被驳回的图集重新进入待评审名单，并重置本次修改机会
+      operationId: AlbumController_submitReview
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 提交成功，返回图集详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumDetailDto'
+        '400':
+          description: 图集未被驳回，无需重新提交
+        '403':
+          description: 只有图集所有者可以提交评审
+        '409':
+          description: 图集已在待评审名单中，或状态已被其他操作变更
+      security:
+        - bearer: []
+      summary: 重新提交图集评审
+      tags:
+        - albums
+  /api/albums/{id}/review:
+    post:
+      description: 审核员及以上一次性处置图集：待审图片随结果一起过审/驳回；驳回时可用 rejectImageIds 追加下架已过审图片；本次评审会把该图集上所有未结举报一并结案（已核实转 resolved，未核实转 dismissed）。图集内待审图片可在 GET /album-reviews/pending 中直接查看；驳回必须提供原因
+      operationId: AlbumController_review
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewAlbumDto'
+      responses:
+        '200':
+          description: 评审完成，返回图集详情与本次处理的图片数量
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 图集评审通过
+                  approvedImages:
+                    type: number
+                    example: 3
+                  rejectedImages:
+                    type: number
+                    example: 0
+                  album:
+                    $ref: '#/components/schemas/AlbumDetailDto'
+        '400':
+          description: 驳回时未提供原因、rejectImageIds 不属于该图集，或通过评审时传入了 rejectImageIds
+        '403':
+          description: 不能审核自己的图集，或待审图片/待下架图片中包含自己上传的图片
+        '409':
+          description: 图集不在待评审名单中，或已被其他审核员处理
+      security:
+        - bearer: []
+      summary: 整集评审
+      tags:
+        - albums
+  /api/album-reports:
+    get:
+      description: 审核员及以上可查看图集举报，可按状态筛选，按提交时间倒序
+      operationId: AlbumReportController_list
+      parameters:
+        - name: page
+          required: false
+          in: query
+          description: 页码 (从 1 开始)
+          schema:
+            minimum: 1
+            default: 1
+            example: 1
+            type: number
+        - name: limit
+          required: false
+          in: query
+          description: 每页数量
+          schema:
+            minimum: 1
+            maximum: 100
+            default: 20
+            example: 20
+            type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传入上一页响应里的 nextCursor 后忽略 page；查询条件变化时不能复用旧游标
+          schema:
+            example: eyJjcmVhdGVkQXQiOiIyMDI2LTExLTE0VDAzOjAwOjAwLjAwMFoiLCJpZCI6Ii4uLiJ9
+            type: string
+        - name: status
+          required: false
+          in: query
+          description: 按举报状态筛选
+          schema:
+            type: string
+            enum:
+              - pending
+              - verified
+              - dismissed
+              - resolved
+      responses:
+        '200':
+          description: 举报分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReportListDto'
+        '401':
+          description: 未提供有效的 Token
+        '403':
+          description: 权限不足，仅审核员及以上可查看
+      security:
+        - bearer: []
+      summary: 举报列表
+      tags:
+        - album-reports
+  /api/album-reports/{id}:
+    get:
+      description: 审核员及以上可查看单条举报
+      operationId: AlbumReportController_findOne
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 举报详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReportItemDto'
+        '404':
+          description: 举报不存在
+      security:
+        - bearer: []
+      summary: 举报详情
+      tags:
+        - album-reports
+  /api/album-reports/{id}/verify:
+    post:
+      description: 审核员及以上核实举报后，图集进入待评审名单；若图集原本不在评审中，会重置本次修改机会
+      operationId: AlbumReportController_verify
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandleAlbumReportDto'
+      responses:
+        '200':
+          description: 核实成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 举报已核实，图集已加入待评审名单
+                  report:
+                    $ref: '#/components/schemas/AlbumReportItemDto'
+        '403':
+          description: 权限不足
+        '404':
+          description: 举报不存在
+        '409':
+          description: 举报已被其他审核员处理
+      security:
+        - bearer: []
+      summary: 核实举报
+      tags:
+        - album-reports
+  /api/album-reports/{id}/dismiss:
+    post:
+      description: 审核员及以上认为举报不成立时驳回
+      operationId: AlbumReportController_dismiss
+      parameters:
+        - name: id
+          required: true
+          in: path
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandleAlbumReportDto'
+      responses:
+        '200':
+          description: 驳回成功
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: 举报已驳回
+                  report:
+                    $ref: '#/components/schemas/AlbumReportItemDto'
+        '403':
+          description: 权限不足
+        '404':
+          description: 举报不存在
+        '409':
+          description: 举报已被其他审核员处理
+      security:
+        - bearer: []
+      summary: 驳回举报
+      tags:
+        - album-reports
+  /api/album-reviews/pending:
+    get:
+      description: 审核员及以上查看等待整集评审的图集，按提交时间升序；含图集内全部图片（待审优先）、待审图片数与已核实的举报
+      operationId: AlbumReviewController_pending
+      parameters:
+        - name: page
+          required: false
+          in: query
+          description: 页码 (从 1 开始)
+          schema:
+            minimum: 1
+            default: 1
+            example: 1
+            type: number
+        - name: limit
+          required: false
+          in: query
+          description: 每页数量
+          schema:
+            minimum: 1
+            maximum: 100
+            default: 20
+            example: 20
+            type: number
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 待评审图集分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlbumReviewListDto'
+        '401':
+          description: 未提供有效的 Token
+        '403':
+          description: 权限不足，仅审核员及以上可查看
+      security:
+        - bearer: []
+      summary: 待评审名单
+      tags:
+        - album-reviews
   /api/tags:
     get:
       description: 公开接口，游客可访问
@@ -1916,7 +2751,7 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateTagDto'
       responses:
-        '200':
+        '201':
           description: 创建成功
           content:
             application/json:
@@ -2017,6 +2852,12 @@ paths:
           schema:
             example: '2026-09-30T23:59:59.999Z'
             type: string
+        - name: cursor
+          required: false
+          in: query
+          description: 游标分页：传上一页响应里的 nextCursor 后忽略 page；与 page/limit 二选一
+          schema:
+            type: string
       responses:
         '200':
           description: 操作日志分页列表
@@ -2041,6 +2882,10 @@ paths:
                   totalPages:
                     type: number
                     example: 16
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: 下一页游标；为 null 表示没有更多
         '401':
           description: 未提供有效的 Token
         '403':
@@ -2061,7 +2906,7 @@ info:
 
     鉴权凭证支持三种携带方式，任选其一：`Authorization: Bearer <token>`、`koharu_token` Cookie（登录/刷新时下发，供 `<img>` / `<a download>` 等原生请求使用）、`?access_token=<token>` 查询参数（跨域导致 Cookie 不可用时）。带了凭证但已失效返回
     401；完全不携带凭证时按游客处理（仅公开资源可用）。
-  version: 0.1.0
+  version: 0.1.4
   contact: {}
 tags:
   - name: auth
@@ -2090,6 +2935,45 @@ components:
       in: cookie
       name: koharu_token
   schemas:
+    SessionItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+          description: 会话 ID
+        userAgent:
+          type: object
+          description: 登录设备 User-Agent
+          nullable: true
+        ip:
+          type: object
+          description: 登录 IP
+          nullable: true
+        createdAt:
+          format: date-time
+          type: string
+          description: 会话创建时间
+        lastUsedAt:
+          format: date-time
+          type: string
+          description: 最近使用时间
+        expiresAt:
+          format: date-time
+          type: string
+          description: 过期时间
+        revoked:
+          type: boolean
+          description: 是否已被撤销或已过期
+        current:
+          type: boolean
+          description: 是否为当前请求使用的会话
+      required:
+        - id
+        - createdAt
+        - lastUsedAt
+        - expiresAt
+        - revoked
+        - current
     LoginDto:
       type: object
       properties:
@@ -2257,7 +3141,8 @@ components:
           maxLength: 500
         emailVerified:
           type: boolean
-          description: 邮箱是否已验证
+          description: 邮箱是否已验证。默认 false；当前没有邮件验证流程，由管理员在 PATCH /users/:id 手动标记
+          default: false
         reviewExempt:
           type: boolean
           description: 是否在自审赦免名单：为 true 的审核员可以审核自己上传的图片/提交的头像。管理员及以上天然豁免，不依赖此列
@@ -2319,6 +3204,10 @@ components:
           type: string
           description: 个人简介
           example: Hello World
+        emailVerified:
+          type: boolean
+          description: 邮箱验证状态；仅 ADMIN 及以上可修改。当前没有邮件验证流程，用于管理员手动标记
+          example: true
     UpdateUserRoleDto:
       type: object
       properties:
@@ -2516,7 +3405,6 @@ components:
         status:
           type: string
           enum:
-            - pending
             - approved
             - rejected
           description: 审核状态 (approved / rejected)
@@ -2631,6 +3519,50 @@ components:
           example: Vt3nQ8xLk2pRw9a
       required:
         - password
+    RecoverLibraryDto:
+      type: object
+      properties:
+        recoveryKey:
+          type: string
+          description: 初始化或改密码时生成的恢复密钥（adminInfo/library-recovery.key）
+          example: Fh3nQ8xLk2pRw9aVt7mB2qLs9tYc4dXr6yZ1uN5oP0
+        newPassword:
+          type: string
+          description: 新的图库密码（至少 8 位）
+          example: Xr7mB2qLs9tYc4d
+          minLength: 8
+      required:
+        - recoveryKey
+        - newPassword
+    ForceLibraryPasswordDto:
+      type: object
+      properties:
+        newPassword:
+          type: string
+          description: 新的图库密码（至少 8 位）
+          example: Xr7mB2qLs9tYc4d
+          minLength: 8
+      required:
+        - newPassword
+    ResetLibraryDto:
+      type: object
+      properties:
+        confirm:
+          type: string
+          description: 确认字符串，必须精确为 RESET LIBRARY
+          example: RESET LIBRARY
+        newPassword:
+          type: string
+          description: 重置后的新图库密码（至少 8 位）
+          example: Xr7mB2qLs9tYc4d
+          minLength: 8
+        force:
+          type: boolean
+          description: 图库当前已解锁时必须显式传 true，确认接受旧图片不可解密的数据损失
+          default: false
+      required:
+        - confirm
+        - newPassword
     ReviewExemptionItemDto:
       type: object
       properties:
@@ -2661,7 +3593,6 @@ components:
         status:
           type: string
           enum:
-            - pending
             - approved
             - rejected
           description: 审核状态 (approved / rejected)
@@ -2713,6 +3644,47 @@ components:
         locked:
           type: boolean
           description: 被管理员锁定后只有管理员能改回公开
+        likeCount:
+          type: number
+          description: 点赞数
+          example: 12
+        favoriteCount:
+          type: number
+          description: 收藏数
+          example: 3
+        likedByMe:
+          type: boolean
+          description: 当前用户是否已点赞（游客恒为 false）
+        favoritedByMe:
+          type: boolean
+          description: 当前用户是否已收藏（游客恒为 false）
+        reviewStatus:
+          type: string
+          enum:
+            - none
+            - pending
+            - approved
+            - rejected
+          description: 图集评审状态
+        reviewEditUsed:
+          type: boolean
+          description: 本轮评审是否已使用过修改机会
+        reviewSubmittedAt:
+          type: string
+          nullable: true
+          description: 最近一次提交评审时间
+        reviewRound:
+          type: number
+          description: 已提交评审的轮次
+          example: 1
+        reviewedAt:
+          type: string
+          nullable: true
+          description: 最近一次审核时间
+        reviewRejectReason:
+          type: string
+          nullable: true
+          description: 评审驳回原因
         ownerId:
           type: string
           format: uuid
@@ -2742,6 +3714,13 @@ components:
         - description
         - visibility
         - locked
+        - likeCount
+        - favoriteCount
+        - likedByMe
+        - favoritedByMe
+        - reviewStatus
+        - reviewEditUsed
+        - reviewRound
         - ownerId
         - owner
         - tags
@@ -2793,6 +3772,47 @@ components:
         locked:
           type: boolean
           description: 被管理员锁定后只有管理员能改回公开
+        likeCount:
+          type: number
+          description: 点赞数
+          example: 12
+        favoriteCount:
+          type: number
+          description: 收藏数
+          example: 3
+        likedByMe:
+          type: boolean
+          description: 当前用户是否已点赞（游客恒为 false）
+        favoritedByMe:
+          type: boolean
+          description: 当前用户是否已收藏（游客恒为 false）
+        reviewStatus:
+          type: string
+          enum:
+            - none
+            - pending
+            - approved
+            - rejected
+          description: 图集评审状态
+        reviewEditUsed:
+          type: boolean
+          description: 本轮评审是否已使用过修改机会
+        reviewSubmittedAt:
+          type: string
+          nullable: true
+          description: 最近一次提交评审时间
+        reviewRound:
+          type: number
+          description: 已提交评审的轮次
+          example: 1
+        reviewedAt:
+          type: string
+          nullable: true
+          description: 最近一次审核时间
+        reviewRejectReason:
+          type: string
+          nullable: true
+          description: 评审驳回原因
         ownerId:
           type: string
           format: uuid
@@ -2823,12 +3843,325 @@ components:
         - description
         - visibility
         - locked
+        - likeCount
+        - favoriteCount
+        - likedByMe
+        - favoritedByMe
+        - reviewStatus
+        - reviewEditUsed
+        - reviewRound
         - ownerId
         - owner
         - tags
         - createdAt
         - updatedAt
         - images
+    AlbumListDto:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumSummaryDto'
+        total:
+          type: number
+        page:
+          type: number
+        limit:
+          type: number
+        totalPages:
+          type: number
+        nextCursor:
+          type: string
+          nullable: true
+          description: 下一页游标；为 null 表示没有更多。传 cursor 时忽略 page
+      required:
+        - data
+        - total
+        - page
+        - limit
+        - totalPages
+    AlbumReactionDto:
+      type: object
+      properties:
+        albumId:
+          type: string
+          format: uuid
+        likeCount:
+          type: number
+          description: 点赞数
+        favoriteCount:
+          type: number
+          description: 收藏数
+        likedByMe:
+          type: boolean
+          description: 当前用户是否已点赞
+        favoritedByMe:
+          type: boolean
+          description: 当前用户是否已收藏
+      required:
+        - albumId
+        - likeCount
+        - favoriteCount
+        - likedByMe
+        - favoritedByMe
+    AlbumReportAlbumDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        visibility:
+          type: string
+          enum:
+            - public
+            - private
+        reviewStatus:
+          type: string
+          enum:
+            - none
+            - pending
+            - approved
+            - rejected
+        ownerId:
+          type: string
+          format: uuid
+          nullable: true
+        ownerUsername:
+          type: string
+          nullable: true
+      required:
+        - id
+        - title
+        - visibility
+        - reviewStatus
+        - ownerId
+        - ownerUsername
+    AlbumReportReporterDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+      required:
+        - id
+        - username
+    AlbumReportItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        albumId:
+          type: string
+          format: uuid
+        imageId:
+          type: object
+          format: uuid
+          nullable: true
+          description: 被举报的图片 id；为 null 时表示举报整个图集
+        album:
+          $ref: '#/components/schemas/AlbumReportAlbumDto'
+        reporter:
+          nullable: true
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/AlbumReportReporterDto'
+        reason:
+          type: string
+        detail:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+            - pending
+            - verified
+            - dismissed
+            - resolved
+        handledBy:
+          type: string
+          nullable: true
+        handledAt:
+          type: string
+          nullable: true
+        resolutionNote:
+          type: string
+          nullable: true
+        createdAt:
+          format: date-time
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+        - id
+        - albumId
+        - album
+        - reporter
+        - reason
+        - status
+        - createdAt
+        - updatedAt
+    AlbumReportBriefDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        imageId:
+          type: object
+          format: uuid
+          nullable: true
+          description: 被举报的图片 id；为 null 时表示举报整个图集
+        reason:
+          type: string
+        detail:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum:
+            - pending
+            - verified
+            - dismissed
+            - resolved
+        reporter:
+          nullable: true
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/AlbumReportReporterDto'
+        createdAt:
+          format: date-time
+          type: string
+      required:
+        - id
+        - reason
+        - status
+        - reporter
+        - createdAt
+    AlbumReviewItemDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        visibility:
+          type: string
+          enum:
+            - public
+            - private
+        locked:
+          type: boolean
+          description: 被管理员锁定后只有管理员能改回公开
+        likeCount:
+          type: number
+          description: 点赞数
+          example: 12
+        favoriteCount:
+          type: number
+          description: 收藏数
+          example: 3
+        likedByMe:
+          type: boolean
+          description: 当前用户是否已点赞（游客恒为 false）
+        favoritedByMe:
+          type: boolean
+          description: 当前用户是否已收藏（游客恒为 false）
+        reviewStatus:
+          type: string
+          enum:
+            - none
+            - pending
+            - approved
+            - rejected
+          description: 图集评审状态
+        reviewEditUsed:
+          type: boolean
+          description: 本轮评审是否已使用过修改机会
+        reviewSubmittedAt:
+          type: string
+          nullable: true
+          description: 最近一次提交评审时间
+        reviewRound:
+          type: number
+          description: 已提交评审的轮次
+          example: 1
+        reviewedAt:
+          type: string
+          nullable: true
+          description: 最近一次审核时间
+        reviewRejectReason:
+          type: string
+          nullable: true
+          description: 评审驳回原因
+        ownerId:
+          type: string
+          format: uuid
+          nullable: true
+          description: 创建者 id，创建者已注销为 null
+        owner:
+          nullable: true
+          type: object
+          allOf:
+            - $ref: '#/components/schemas/AlbumOwnerDto'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumTagDto'
+        createdAt:
+          format: date-time
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+        imageCount:
+          type: number
+          description: 图集内图片数量
+        pendingImageCount:
+          type: number
+          description: 图集内当前仍为待审核状态的图片数量
+        images:
+          description: 图集内全部图片（含审核状态），待审图片排在前面；审核台可据此直接展示
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumImageDto'
+        reports:
+          description: 已核实、促成这次评审的举报
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumReportBriefDto'
+      required:
+        - id
+        - title
+        - description
+        - visibility
+        - locked
+        - likeCount
+        - favoriteCount
+        - likedByMe
+        - favoritedByMe
+        - reviewStatus
+        - reviewEditUsed
+        - reviewRound
+        - ownerId
+        - owner
+        - tags
+        - createdAt
+        - updatedAt
+        - imageCount
+        - pendingImageCount
+        - images
+        - reports
     CreateAlbumDto:
       type: object
       properties:
@@ -2886,7 +4219,7 @@ components:
       type: object
       properties:
         imageIds:
-          description: 图片 ID 数组 (仅可归档已过审的图片)
+          description: 图片 ID 数组。可归档自己的已过审图片，或自己的待审图片（待审图片会让图集自动进入整集评审）；不能归档已拒绝的图片，也不能归档别人的待审图片
           example:
             - 550e8400-e29b-41d4-a716-446655440000
           type: array
@@ -2894,6 +4227,123 @@ components:
             type: string
       required:
         - imageIds
+    CreateAlbumReportDto:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: 举报原因
+          maxLength: 500
+          example: 图集包含违规内容
+        imageId:
+          type: string
+          format: uuid
+          description: 被举报的图片 id；省略时举报整个图集。该图片必须已归档在本图集内
+        detail:
+          type: string
+          description: 补充说明
+          maxLength: 1000
+          example: 第三张图片疑似侵权
+      required:
+        - reason
+    AlbumImageDecisionDto:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 待审图片 id
+        status:
+          type: string
+          enum:
+            - approved
+            - rejected
+          description: 该图片的结论
+      required:
+        - id
+        - status
+    ReviewAlbumDto:
+      type: object
+      properties:
+        status:
+          type: string
+          description: 整集评审结果：approved 通过（同图集内待审图片一并过审）/ rejected 驳回（同图集内待审图片一并驳回）
+          enum:
+            - approved
+            - rejected
+        reason:
+          type: string
+          description: 驳回原因：整集驳回或逐张驳回待审图片时必填
+          maxLength: 255
+        rejectImageIds:
+          description: 驳回时可一并下架的「已过审」图片 ID。仅 status=rejected 时可用，图片必须属于该图集；待审图片已随整集结果处理，不会重复处理
+          type: array
+          items:
+            type: string
+        imageDecisions:
+          description: 逐张结论：只对待审图片生效，未列出的待审图片沿用 status。已过审图片请用 rejectImageIds 下架
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumImageDecisionDto'
+      required:
+        - status
+    AlbumReportListDto:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumReportItemDto'
+        total:
+          type: number
+        page:
+          type: number
+        limit:
+          type: number
+        totalPages:
+          type: number
+        nextCursor:
+          type: string
+          nullable: true
+          description: 下一页游标；为 null 表示没有更多
+      required:
+        - data
+        - total
+        - page
+        - limit
+        - totalPages
+    HandleAlbumReportDto:
+      type: object
+      properties:
+        note:
+          type: string
+          description: 处理说明（核实/驳回理由）
+          maxLength: 500
+    AlbumReviewListDto:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlbumReviewItemDto'
+        total:
+          type: number
+        page:
+          type: number
+        limit:
+          type: number
+        totalPages:
+          type: number
+        nextCursor:
+          type: string
+          nullable: true
+          description: 下一页游标；为 null 表示没有更多
+      required:
+        - data
+        - total
+        - page
+        - limit
+        - totalPages
     Tag:
       type: object
       properties:

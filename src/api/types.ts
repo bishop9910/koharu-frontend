@@ -12,6 +12,7 @@ export interface MessageResponse {
 export interface PaginationQuery {
   page?: number
   limit?: number
+  cursor?: string
 }
 
 export interface Paginated<T> {
@@ -20,6 +21,7 @@ export interface Paginated<T> {
   page: number
   limit: number
   totalPages: number
+  nextCursor?: string | null
 }
 
 export interface Timestamps {
@@ -49,6 +51,7 @@ export interface AuthUser {
   id: string
   username: string
   role: Role
+  reviewExempt?: boolean
 }
 
 /** 用户公开资料 */
@@ -129,6 +132,21 @@ export interface VerifyPasswordResponse {
   valid: boolean
   reauthToken: string
   expiresIn: number
+}
+
+export interface SessionItem {
+  id: string
+  userAgent: string | null
+  ip: string | null
+  createdAt: string
+  lastUsedAt: string | null
+  expiresAt: string
+  revoked: boolean
+  current: boolean
+}
+
+export interface RevokeSessionsResponse extends MessageResponse {
+  revoked: number
 }
 
 /* ============================================================
@@ -255,6 +273,16 @@ export interface AvatarSubmission {
   imageUrl: string
 }
 
+/** GET /avatars/{userId}/submission */
+export interface AvatarSubmissionInfo {
+  submissionId: string
+  userId: string
+  status: AvatarStatus
+  rejectReason: string | null
+  createdAt: string
+  updatedAt: string
+}
+
 export interface UploadAvatarResponse extends MessageResponse {
   submission: AvatarSubmission
 }
@@ -267,6 +295,7 @@ export interface ReviewAvatarRequest {
 export interface ReviewAvatarResponse extends MessageResponse {
   status: AvatarStatus.APPROVED | AvatarStatus.REJECTED
   avatar: AvatarSummary | null
+  rejectReason?: string | null
 }
 
 /* ============================================================
@@ -347,6 +376,7 @@ export interface AlbumReportReporter {
 export interface AlbumReportItem extends Timestamps {
   id: string
   albumId: string
+  imageId: string | null
   album: AlbumReportAlbum
   reporter: AlbumReportReporter | null
   reason: string
@@ -368,12 +398,14 @@ export interface AlbumReviewReport {
 
 export interface AlbumReviewItem extends AlbumSummary {
   pendingImageCount: number
+  images: AlbumImage[]
   reports: AlbumReviewReport[]
 }
 
 export interface CreateAlbumReportRequest {
   reason: string
   detail?: string
+  imageId?: string
 }
 
 export interface HandleAlbumReportRequest {
@@ -384,9 +416,16 @@ export interface AlbumReportQuery extends PaginationQuery {
   status?: AlbumReportStatus
 }
 
+export interface ReviewImageDecision {
+  id: string
+  status: ReviewStatus
+}
+
 export interface ReviewAlbumRequest {
   status: ReviewStatus
   reason?: string
+  rejectImageIds?: string[]
+  imageDecisions?: ReviewImageDecision[]
 }
 
 export interface ReviewAlbumResponse extends MessageResponse {
@@ -450,6 +489,8 @@ export interface LibraryStatus {
   bootstrapped: boolean
   unlocked: boolean
   activeVersion: number
+  /** 是否已配置恢复密钥；为 false 时 /library/recover 不可用 */
+  recoveryKeyConfigured: boolean
   rotation: LibraryRotation
 }
 
@@ -465,6 +506,46 @@ export interface ChangeLibraryPasswordResponse extends MessageResponse {
 
 export interface UnlockLibraryRequest {
   password: string
+}
+
+export interface RecoverLibraryRequest {
+  /** adminInfo/library-recovery.key 中的恢复密钥 */
+  recoveryKey: string
+  newPassword: string
+}
+
+export interface RecoverLibraryResponse extends MessageResponse {
+  activeVersion: number
+  recoveryKeyConfigured: boolean
+}
+
+export interface ForceLibraryPasswordRequest {
+  newPassword: string
+}
+
+export interface ForceLibraryPasswordResponse extends MessageResponse {
+  activeVersion: number
+}
+
+export interface RotateRecoveryKeyResponse {
+  /** 新的恢复密钥，仅返回一次 */
+  recoveryKey: string
+  /** 明文落盘位置，通常是 adminInfo/library-recovery.key */
+  path: string
+  message: string
+}
+
+export interface ResetLibraryRequest {
+  /** 固定为 RESET LIBRARY */
+  confirm: string
+  newPassword: string
+  /** 图库已解锁时必须显式传 true */
+  force?: boolean
+}
+
+export interface ResetLibraryResponse extends MessageResponse {
+  activeVersion: number
+  resetImages: boolean
 }
 
 /* ============================================================

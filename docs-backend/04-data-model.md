@@ -36,12 +36,29 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `password` | varchar | 非空 | bcrypt 哈希，`bcrypt.hash(pwd, 10)` |
 | `role` | enum | 默认 `USER` | 见 §3 |
 | `bio` | varchar(500) | 可空 | |
-| `emailVerified` | boolean | 默认 `true` | 当前无邮件验证流程，注册即视为已验证 |
+| `emailVerified` | boolean | 默认 `false` | 新用户默认未验证；没有发信/验证流程，只能由 ADMIN+ 通过 `PATCH /users/{id}` 手动标记 |
 | `reviewExempt` | boolean | 默认 `false` | 是否在自审赦免名单：`true` 的审核员可以审核自己上传的图片/提交的头像。`ADMIN` 及以上天然豁免，不依赖此列 |
+| `tokenVersion` | int | 默认 `0` | JWT 的 `ver` claim 与它比对；改密码、改角色时 +1 并撤销该用户全部会话，旧 access/refresh/reauth token 立即失效 |
 | `avatar` | — | OneToOne | 虚拟关系，实际列在 `avatars`（见 2.3） |
 | `createdAt` | timestamp | | `@CreateDateColumn` |
 | `updatedAt` | timestamp | | `@UpdateDateColumn` |
 | `deletedAt` | timestamp | 可空, INDEX | `@DeleteDateColumn`，软删除 |
+
+### 2.1.1 `user_sessions`
+
+登录会话，用于按设备撤销 JWT；不存 token 本身，只存 token 里的 `sid` 对应的记录。
+
+| 列 | 类型 | 约束 | 说明 |
+|---|---|---|---|
+| `id` | uuid | PK | 即 JWT payload 的 `sid` |
+| `userId` | uuid | INDEX, 外键→users, `ON DELETE CASCADE` | 所属用户 |
+| `userAgent` | varchar(500) | 可空 | 登录/刷新时的 User-Agent 快照 |
+| `ip` | varchar(64) | 可空 | 登录/刷新时的 IP |
+| `createdAt` | timestamp | | |
+| `lastUsedAt` | timestamptz | | 刷新或使用 access token 时更新 |
+| `expiresAt` | timestamptz | | 刷新过期时间；`refresh` 会顺延 |
+| `revokedAt` | timestamptz | 可空 | 非空即已撤销 |
+| `revokeReason` | varchar(50) | 可空 | `logout` / `manual` / `password_changed` / `role_changed` 等 |
 
 ### 2.2 `images`
 
@@ -80,9 +97,10 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `userId` | uuid | INDEX，**无外键** | 刻意不加关系：生产 `synchronize=false`，加关系需要迁移 |
 | `path` | varchar | 非空 | 与当前头像同目录 `avatars/` |
 | `status` | enum | 默认 `pending`, INDEX | 见 §3 |
+| `rejectReason` | varchar(255) | 可空 | 头像被拒原因；通过/拒绝都保留投稿行，供 `GET /avatars/{userId}/submission` 展示 |
 | `createdAt` / `updatedAt` | timestamp | | |
 
-> 没有 `rejectReason` 列：头像被拒的原因只写进审计日志，用户侧看不到。要补这个能力必须加列（迁移）。
+> 通过审核时投稿行保留并置 `approved`（文件成为正式头像）；被拒时保留行并置 `rejected`、写 `rejectReason`，文件删除。这样「最近一次投稿」始终能反映真实状态。
 
 ### 2.5 `albums`
 
@@ -94,13 +112,15 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `ownerId` | uuid | INDEX, 外键→users, `ON DELETE CASCADE` | |
 | `visibility` | enum | 默认 `public` | 见 §3 |
 | `locked` | boolean | 默认 `false` | 管理员把他人公开图集改成私有时置 `true`，原主人不能再改 |
-| `reviewStatus` | enum | 默认 `none`, INDEX | 图集评审状态，见 §3；被举报核实后置 `pending` |
+| `reviewStatus` | enum | 默认 `none`, INDEX | 图集评审状态，见 §3；被举报核实或归档待审图片后置 `pending`；驳回时可配合 `rejectImageIds` 连带下架已过审图片 |
 | `reviewEditUsed` | boolean | 默认 `false` | 本轮评审是否已用过「一次修改机会」；驳回后为 `true` 时禁止再改，只能重新提交 |
 | `reviewSubmittedAt` | timestamp | 可空 | 最近一次进入待评审名单的时间；列表按它升序 |
 | `reviewRound` | int | 默认 `0` | 被核实/重新提交的次数，只用于追踪 |
 | `reviewedBy` | varchar | 可空 | 最近一次整集评审的审核人 id（**不对外暴露**） |
 | `reviewedAt` | timestamp | 可空 | 最近一次评审时间 |
 | `reviewRejectReason` | varchar(255) | 可空 | 图集被驳回的原因，仅 `rejected` 时有值 |
+| `likeCount` | int | 默认 `0` | 点赞计数冗余列，点赞/取消在事务内同步维护 |
+| `favoriteCount` | int | 默认 `0` | 收藏计数冗余列，同上 |
 | `createdAt` / `updatedAt` | timestamp | | |
 
 ### 2.6 `tags`
@@ -150,12 +170,15 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `passwordHash` | varchar(255) | bcrypt(图库密码)，只用于校验「旧密码对不对」 |
 | `activeVersion` | int，默认 1 | 当前数据密钥版本，每次改密码 +1 |
 | `keys` | jsonb | `[{ version, wrappedKey }]`：数据密钥被「密码派生的 KEK」用 AES-256-GCM 包裹后的 base64 |
+| `recoverySalt` | varchar(64) 可空 | 恢复密钥的 scrypt 盐（base64） |
+| `recoveryHash` | varchar(255) 可空 | bcrypt(恢复密钥)，只用于校验恢复密钥是否正确 |
+| `recoveryKeys` | jsonb，默认 `[]` | `[{ version, wrappedKey }]`：数据密钥被「恢复密钥派生的 KEK」再包裹一份 |
 | `rotationStatus` | varchar(16) | `idle` / `running` / `failed` |
 | `rotationTotal` / `rotationDone` | int | 后台重加密的进度 |
 | `rotationError` | varchar(500) 可空 | 失败原因 |
 | `createdAt` / `updatedAt` | timestamp | |
 
-这两个列必须显式写 `type`（`varchar`）：TS 的联合类型（`string | null`、字符串字面量联合）在 `emitDecoratorMetadata` 里退化成 `Object`，TypeORM 无法推断列类型。
+`recoverySalt` / `recoveryHash` 这类可空字符串列必须显式写 `type`（`varchar`）：TS 的联合类型（`string | null`、字符串字面量联合）在 `emitDecoratorMetadata` 里退化成 `Object`，TypeORM 无法推断列类型。
 
 ### 2.10 `album_likes`
 
@@ -185,6 +208,7 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 |---|---|---|---|
 | `id` | uuid | PK | |
 | `albumId` | uuid | INDEX, 外键→albums, `ON DELETE CASCADE` | 被举报图集 |
+| `imageId` | uuid | 可空, INDEX, 外键→images, `ON DELETE SET NULL` | 被举报的图片；为空表示举报整个图集 |
 | `reporterId` | uuid | 可空, 外键→users, `ON DELETE SET NULL` | 举报人；用户硬删后置空，举报记录保留 |
 | `reason` | varchar(500) | 非空 | 举报原因 |
 | `detail` | varchar(1000) | 可空 | 补充说明 |
@@ -194,7 +218,11 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `resolutionNote` | varchar(500) | 可空 | 处理备注 |
 | `createdAt` / `updatedAt` | timestamp | | |
 
-同一用户对同一图集只允许保留一条 `pending` / `verified` 举报（业务层校验，非数据库唯一约束，因为历史已处理举报需要保留多条）。
+同一用户对同一图集（`imageId` 为空）或同一张图片（`imageId` 相同）只允许保留一条 `pending` / `verified` 举报（业务层校验，非数据库唯一约束，因为历史已处理举报需要保留多条）。
+
+图集整集评审结束时，该图集所有未结举报一并结案：`verified` → `resolved`，`pending` → `dismissed`（`resolutionNote` 写明「图集评审已结束，未核实的举报自动驳回」），避免评审结束后残留举报再次把图集拉回队列。
+
+图片级举报（`imageId` 非空）在`verify`时只把该图置 `pending`，不改变图集状态；`POST /images/{id}/review` 通过/驳回后，把该图所有 `verified` 举报置 `resolved`，`resolutionNote` 写 `图片审核通过` 或 `图片审核驳回：<reason>`。图集已 `rejected` 时 `verify` 不改图片，举报仍置 `verified` 并在备注说明。
 
 ## 3. 枚举
 
@@ -220,9 +248,10 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | `username`（待审图片队列） | join `users` |
 | `username`（待审头像队列） | 按 `userId` 批量查 `users` 后拼装，**不是** join |
 | `imageCount` | `albums.images` 的长度（列表接口用 `album_images` 关联计数） |
-| `likeCount` / `favoriteCount` | 按 `album_likes` / `album_favorites` 分组计数 |
+| `likeCount` / `favoriteCount` | 直接读 `albums.likeCount` / `albums.favoriteCount` 冗余列（点赞/取消时事务内维护） |
 | `likedByMe` / `favoritedByMe` | 当前用户是否在 `album_likes` / `album_favorites` 中；未登录为 `false` |
 | `pendingImageCount` | 待评审列表里该图集 `status=pending` 的图片数 |
+| `images`（待评审列表） | 该图集全部图片的 `{ id, filename, thumbnailPath, thumbnailUrl, status }` 投影，待审优先 |
 | `reports`（待评审列表） | 该图集 `status=verified` 的举报，按时间倒序 |
 
 ## 5. 级联与删除语义
@@ -232,7 +261,7 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 | 删除用户 | 写 `deletedAt`（软删除）+ 立即删除其图片、头像文件与图集记录 |
 | 保留期到期 | `CleanupService` 硬删软删除用户（`DELETE`），级联清掉 `avatars`、`albums` |
 | 删除图片 | 删除原图 + 缩略图缓存 + 从所有图集移除 + 删数据库行 |
-| 删除头像投稿 | 删除文件 + 删 `avatar_submissions` 行 |
+| 删除头像投稿 | 通过审核：文件成为正式头像，投稿行置 `approved`；被拒：删文件，投稿行置 `rejected` 并写 `rejectReason` |
 | 删除图集 | 删行 + 清 `album_images` / `album_tags` 关联（图片本身保留）；级联删除其 `album_likes`、`album_favorites`、`album_reports` |
 | 删除标签 | 先从所有图集上摘掉，再删标签（管理员操作） |
 | 硬删除用户 | 级联删除其 `album_likes`、`album_favorites`；`album_reports.reporterId` 置空，举报记录保留 |
@@ -241,9 +270,17 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
 
 ## 6. 生产环境的迁移注意
 
-`configs/config.yaml` 的 `database.postgres.synchronize` 在本地为 `true`，**生产必须是 `false`**。仓库里没有迁移文件，因此：
+`configs/config.yaml` 的 `database.postgres.synchronize` 在本地为 `true`，**生产必须是 `false`**。仓库已引入 TypeORM migrations（`src/database/data-source.ts` + `src/database/migrations/`），生产改表优先走迁移：
 
-- 新增可空列（如给 `avatar_submissions` 加 `rejectReason`）需要手写 `ALTER TABLE`。
+```bash
+pnpm build
+pnpm migration:run     # 执行未应用的迁移
+pnpm migration:show    # 查看已应用/待应用
+pnpm migration:revert  # 回滚最后一个迁移
+```
+
+迁移只覆盖增量变更（本轮为 `1763000000000-AddReviewAndCounts` 与 `1763000001000-AddUserSessions`）；**全新数据库仍需先建基线表**（按本节 SQL 或先在开发环境 `synchronize=true` 初始化，再执行迁移）。迁移脚本已写成幂等：每个列/表先做 `hasColumn` / `hasTable` 检查，开发库被 `synchronize=true` 提前建过的列或表不会触发 `42701` / `42P07`，可以重复执行。下面是 0.1.3 之前的历史表结构基线：
+
 - 新增非空列必须带 `DEFAULT`，否则已有行会失败。`users.reviewExempt`（自审赦免标记）就是这类列，上线时执行：
   ```sql
   ALTER TABLE users ADD COLUMN "reviewExempt" boolean NOT NULL DEFAULT false;
@@ -304,3 +341,55 @@ audit_logs 独立表，无外键（保存操作者快照，避免用户改名/�
   ```
 - 如果选择复用已有枚举类型，新增枚举值必须用 `ALTER TYPE ... ADD VALUE`，且不能放在事务块里（旧版本限制）。上面的 SQL 用 `gen_random_uuid()` 生成主键，需要 PostgreSQL 13+（或已安装 `pgcrypto`）。
 - 新增外键（如 `avatar_submissions.userId → users.id`）会因历史脏数据失败，先跑一遍 `SELECT` 校验。
+
+### 6.1 0.1.3 增量迁移（`1763000000000-AddReviewAndCounts` + `1763000001000-AddUserSessions`）
+
+迁移会自动执行下面的语句，手工环境可对照：
+
+```sql
+ALTER TABLE users ADD COLUMN "tokenVersion" integer NOT NULL DEFAULT 0;
+ALTER TABLE users ALTER COLUMN "emailVerified" SET DEFAULT false;
+
+ALTER TABLE avatar_submissions ADD COLUMN "rejectReason" varchar(255);
+
+ALTER TABLE album_reports ADD COLUMN "imageId" uuid;
+ALTER TABLE album_reports
+  ADD CONSTRAINT "FK_album_reports_image"
+  FOREIGN KEY ("imageId") REFERENCES images(id) ON DELETE SET NULL;
+CREATE INDEX "IDX_album_reports_imageId" ON album_reports ("imageId");
+
+ALTER TABLE albums ADD COLUMN "likeCount" integer NOT NULL DEFAULT 0;
+ALTER TABLE albums ADD COLUMN "favoriteCount" integer NOT NULL DEFAULT 0;
+
+-- 回填已有计数
+UPDATE albums SET "likeCount" =
+  (SELECT COUNT(*) FROM album_likes WHERE album_likes."albumId" = albums.id);
+UPDATE albums SET "favoriteCount" =
+  (SELECT COUNT(*) FROM album_favorites WHERE album_favorites."albumId" = albums.id);
+
+-- 5) 登录会话（按设备撤销）
+CREATE TABLE "user_sessions" (
+  "id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "userId" uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  "userAgent" varchar(500),
+  "ip" varchar(64),
+  "createdAt" timestamp NOT NULL DEFAULT now(),
+  "lastUsedAt" timestamptz,
+  "expiresAt" timestamptz NOT NULL,
+  "revokedAt" timestamptz,
+  "revokeReason" varchar(50)
+);
+CREATE INDEX "IDX_user_sessions_userId" ON "user_sessions" ("userId");
+```
+
+### 6.2 0.1.4 增量迁移（`1763000002000-AddLibraryRecovery`）
+
+图库恢复密钥所需的列；迁移会先 `hasColumn` 检查，开发库被 `synchronize` 提前建过也不会报错。
+
+```sql
+ALTER TABLE library_secrets ADD COLUMN "recoverySalt" varchar(64);
+ALTER TABLE library_secrets ADD COLUMN "recoveryHash" varchar(255);
+ALTER TABLE library_secrets ADD COLUMN "recoveryKeys" jsonb NOT NULL DEFAULT '[]'::jsonb;
+```
+
+旧实例升级后这三列留空，`GET /api/library/status` 的 `recoveryKeyConfigured=false`；第一次用图库密码正常解锁（或调用 `POST /api/library/recovery-key`）后才会生成恢复密钥。
