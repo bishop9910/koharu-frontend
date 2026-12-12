@@ -15,6 +15,7 @@ import {
   PhLockSimpleOpen,
   PhPencilSimple,
   PhPlus,
+  PhStar,
   PhX
 } from '@phosphor-icons/vue'
 import {
@@ -27,7 +28,8 @@ import {
   submitAlbumReview,
   unfavoriteAlbum,
   unlikeAlbum,
-  unlockAlbum
+  unlockAlbum,
+  updateAlbum
 } from '@/api/albums'
 import { getUserPublicInfo } from '@/api/users'
 import type { AlbumDetail, AlbumImage } from '@/api/types'
@@ -62,6 +64,7 @@ const lightboxIndex = ref<number | null>(null)
 const selectMode = ref(false)
 const selectedIds = ref<string[]>([])
 const downloadingId = ref('')
+const settingCoverId = ref('')
 const zipProgress = ref<{ done: number; total: number } | null>(null)
 const showEdit = ref(false)
 const showPicker = ref(false)
@@ -266,6 +269,19 @@ async function removeImage(image: AlbumImage) {
     message.success('已从图集移出')
   } catch (err) {
     message.error(getErrorMessage(err, '移出失败'))
+  }
+}
+
+async function setCover(image: AlbumImage) {
+  if (!album.value || settingCoverId.value) return
+  settingCoverId.value = image.id
+  try {
+    album.value = await updateAlbum(album.value.id, { coverImageId: image.id })
+    message.success('已设为图集封面')
+  } catch (err) {
+    message.error(getErrorMessage(err, '设置封面失败'))
+  } finally {
+    settingCoverId.value = ''
   }
 }
 
@@ -717,6 +733,27 @@ void load()
             >
               <PhX :size="14" />
             </button>
+
+            <button
+              v-if="!selectMode && canManage"
+              type="button"
+              class="absolute right-11 bottom-2 grid size-7 place-items-center rounded-md border border-white/20 bg-black/40 text-white/90 opacity-0 transition hover:bg-accent group-hover:opacity-100 focus-visible:opacity-100 disabled:hover:bg-black/40"
+              :class="album.coverImageId === image.id ? 'bg-accent text-paper opacity-100 hover:bg-accent' : ''"
+              :aria-label="`把 ${image.filename} 设为图集封面`"
+              :title="album.coverImageId === image.id ? '当前封面' : '设为封面'"
+              :disabled="settingCoverId === image.id || album.coverImageId === image.id"
+              @click.stop="setCover(image)"
+            >
+              <n-spin v-if="settingCoverId === image.id" :size="12" />
+              <PhStar v-else :size="14" weight="fill" />
+            </button>
+
+            <span
+              v-if="!selectMode && album.coverImageId === image.id"
+              class="absolute left-2 top-2 rounded bg-ink/70 px-1.5 py-0.5 text-[10px] leading-4 text-paper backdrop-blur-sm"
+            >
+              封面
+            </span>
 
             <span
               v-if="image.status !== 'approved' && (isOwner || isStaff)"

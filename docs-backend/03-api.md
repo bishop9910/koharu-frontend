@@ -151,6 +151,7 @@
 - 私有、`pending`、`rejected` 图集详情对非本人、非审核员返回 `404`（不暴露存在性）。
 - `AlbumDetailDto.images` 对非 staff、非本人的访问者只包含已过审图片。
 - `AlbumSummaryDto.imageCount` 统计图集内全部归档图片（含待审 / 已驳回）；因此公开图集列表里的 `imageCount` 可能大于详情实际返回的图片数。
+- 封面：`AlbumSummaryDto.coverImageId` 与 `AlbumDetailDto.coverImage` 是当前生效的封面。所有者（或管理员+）通过 `PATCH /api/albums/{id}` 的 `coverImageId` 指定，必须是该图集里的图片，传 `null` 清除；未指定、封面图被移出图集或被删除时，回退到图集内第一张**已过审**图片，没有可用图片为 `null`。`POST/DELETE /api/albums/{id}/images` 返回的 `AlbumDetailDto` 会立即反映新的封面。
 - `POST /api/albums/{id}/images` 接受**已过审**图片，或**图集创建者自己的待审**图片；已拒绝的图片不可归档。归档待审图片会把 `none` / `approved` 的图集自动置为 `pending`，已驳回的图集仍需 `submit-review`。
 - `GET /api/albums`、`/search`、`/favorites`、`/liked` 都支持可选游标：传 `?cursor=<nextCursor>` 时忽略 `page`，响应多一个 `nextCursor`（为 `null` 表示没有更多）；`page`/`limit` 仍可用。`/search` 按创建时间倒序，`/favorites`、`/liked` 按关系创建时间倒序。非法 cursor 返回 `400 分页游标无效`。
 - 点赞与收藏都是幂等的：`POST` 已点赞/已收藏不会重复写入，`DELETE` 未点赞/未收藏也返回成功；响应统一为 `AlbumReactionDto`。

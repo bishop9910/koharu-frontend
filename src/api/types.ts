@@ -334,6 +334,8 @@ export interface AlbumSummary extends Timestamps {
   owner: AlbumOwner | null
   tags: AlbumTag[]
   imageCount: number
+  /** 当前生效的封面图片 id；未设置或无可用图片时为 null，由卡片显示占位封面 */
+  coverImageId: string | null
   likeCount: number
   favoriteCount: number
   likedByMe: boolean
@@ -349,6 +351,8 @@ export interface AlbumSummary extends Timestamps {
 
 export interface AlbumDetail extends Omit<AlbumSummary, 'imageCount'> {
   images: AlbumImage[]
+  /** 当前生效的封面图片；没有可用图片时为 null */
+  coverImage: AlbumImage | null
 }
 
 export interface AlbumReaction {
@@ -455,6 +459,8 @@ export interface UpdateAlbumRequest {
   description?: string
   visibility?: AlbumVisibility
   tags?: string[]
+  /** 传 null 清除自定义封面，展示时回退到第一张已过审图片 */
+  coverImageId?: string | null
 }
 
 export interface SearchAlbumsQuery extends PaginationQuery {

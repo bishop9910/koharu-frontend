@@ -2,7 +2,7 @@
 
 Koharu 图片站前端，基于 Vue 3、TypeScript、Vite、Pinia、Vue Router、Naive UI 与 Tailwind CSS 4。
 
-后端接口文档位于 `docs-backend/`，所有接口统一使用 `/api` 前缀；本前端已对齐 0.1.4 版后端（审核队列、会话、图库密钥、举报、图集评审、ZIP 打包下载等）。
+后端接口文档位于 `docs-backend/`，所有接口统一使用 `/api` 前缀；本前端已对齐 0.1.4 版后端（审核队列、会话、图库密钥、举报、图集评审、图集封面、ZIP 打包下载等）。
 
 ## 开发
 
@@ -47,13 +47,13 @@ docs-backend/  后端文档
 
 - `/gallery`：图库列表；支持搜索、`#标签` 自动补全与标签筛选
 - `/gallery/favorites`、`/gallery/liked`：我的收藏、我点赞的图库（需登录）
-- `/albums/:id`：图集详情；点赞、收藏、举报、编辑、增删图片、单图下载、整集 ZIP 下载、选择模式批量下载
+- `/albums/:id`：图集详情；点赞、收藏、举报、编辑、增删图片、设置封面、单图下载、整集 ZIP 下载、选择模式批量下载
 - `/login`、`/register`：登录、注册；密码使用 RSA-OAEP 加密后提交，登录 429 自动倒计时
 
 ### 个人中心（需登录）
 
 - `/profile/me`：个人资料、邮箱验证状态、账号信息
-- `/profile/studio`：创作中心；上传图片、管理图库、管理标签（审核员+），带待审/未通过统计
+- `/profile/studio`：创作中心；上传图片、管理图库（加图/编辑/设置封面）、管理标签（审核员+），带待审/未通过统计
 - `/profile/submissions`：已通过投稿；归档图集与未归档图片，支持单图/批量下载
 - `/profile/images/pending`、`/profile/images/rejected`：待审核、未通过投稿；未通过可替换一次
 - `/profile/avatar`：本人头像投稿与状态；审核入口跳转审核中心

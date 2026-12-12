@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
 import {
   PhArrowUpRight,
+  PhImageSquare,
   PhImages,
   PhPencilSimple,
   PhPlus,
@@ -14,6 +15,8 @@ import type { AlbumSummary } from '@/api/types'
 import { ALBUM_REVIEW_STATUS_LABEL } from '@/enums/album'
 import { useUserStore } from '@/stores/user'
 import { getErrorMessage } from '@/utils/format'
+import { imagePreviewUrl } from '@/utils/media'
+import AlbumCoverModal from './AlbumCoverModal.vue'
 import AlbumFormModal from './AlbumFormModal.vue'
 import ImagePickerModal from './ImagePickerModal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
@@ -30,6 +33,9 @@ const formShow = ref(false)
 const editing = ref<AlbumSummary | null>(null)
 const pickerShow = ref(false)
 const pickerAlbumId = ref<string | null>(null)
+const coverShow = ref(false)
+const coverAlbumId = ref<string | null>(null)
+const failedCovers = ref<string[]>([])
 const submittingId = ref('')
 
 const totalImages = computed(() => albums.value.reduce((sum, album) => sum + album.imageCount, 0))
@@ -87,6 +93,11 @@ async function handleResubmit(album: AlbumSummary) {
 function openPicker(album: AlbumSummary) {
   pickerAlbumId.value = album.id
   pickerShow.value = true
+}
+
+function openCover(album: AlbumSummary) {
+  coverAlbumId.value = album.id
+  coverShow.value = true
 }
 
 function handleSaved() {
@@ -162,8 +173,18 @@ onMounted(loadAlbums)
         class="surface-flat flex flex-col p-4 transition hover:border-line-strong"
       >
         <div class="flex items-start gap-3">
-          <div class="grid size-10 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
-            <PhImages :size="18" />
+          <div
+            class="grid size-10 shrink-0 place-items-center overflow-hidden rounded-lg border border-line/70 bg-accent-soft text-accent"
+          >
+            <img
+              v-if="album.coverImageId && !failedCovers.includes(album.id)"
+              :src="imagePreviewUrl(album.coverImageId)"
+              alt=""
+              class="size-full object-cover"
+              loading="lazy"
+              @error="failedCovers = [...failedCovers, album.id]"
+            />
+            <PhImages v-else :size="18" />
           </div>
           <div class="min-w-0 flex-1">
             <RouterLink
@@ -212,6 +233,14 @@ onMounted(loadAlbums)
             编辑
           </button>
           <button
+            type="button"
+            class="btn btn-ghost btn-sm h-7 px-2 text-[11px]"
+            @click="openCover(album)"
+          >
+            <PhImageSquare :size="12" />
+            封面
+          </button>
+          <button
             v-if="album.reviewStatus === 'rejected'"
             type="button"
             class="btn btn-ghost btn-sm h-7 px-2 text-[11px] text-warning hover:bg-warning-soft"
@@ -242,5 +271,6 @@ onMounted(loadAlbums)
 
     <AlbumFormModal v-model:show="formShow" :album="editing" @saved="handleSaved" />
     <ImagePickerModal v-model:show="pickerShow" :album-id="pickerAlbumId" @saved="handleSaved" />
+    <AlbumCoverModal v-model:show="coverShow" :album-id="coverAlbumId" @saved="handleSaved" />
   </section>
 </template>

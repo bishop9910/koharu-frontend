@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { PhBookmarkSimple, PhHeart, PhImages, PhLockSimple } from '@phosphor-icons/vue'
 import type { AlbumSummary } from '@/api/types'
 import { ALBUM_REVIEW_STATUS_LABEL } from '@/enums/album'
+import { imagePreviewUrl } from '@/utils/media'
 import StatusBadge from '@/components/ui/StatusBadge.vue'
 
 const props = defineProps<{
@@ -21,6 +22,19 @@ const palettes = [
   { cover: 'bg-[#e4e5e7]', ink: 'text-[#565d66]' },
   { cover: 'bg-[#eee8dc]', ink: 'text-[#7a6647]' }
 ]
+
+/** 缩略图加载失败（未过审图片对游客 403 等）时回退到纸感占位，不留破图 */
+const coverFailed = ref(false)
+const coverSrc = computed(() =>
+  props.album.coverImageId ? imagePreviewUrl(props.album.coverImageId) : null
+)
+watch(
+  () => props.album.coverImageId,
+  () => {
+    coverFailed.value = false
+  }
+)
+const hasCover = computed(() => Boolean(coverSrc.value) && !coverFailed.value)
 
 const palette = computed(() => {
   let sum = 0
@@ -55,7 +69,16 @@ const pending = computed(
       :aria-label="`查看图集 ${album.title}`"
     >
       <div class="relative h-[136px] overflow-hidden border-b border-line/70" :class="palette.cover">
+        <img
+          v-if="hasCover"
+          :src="coverSrc ?? undefined"
+          alt=""
+          loading="lazy"
+          class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.02]"
+          @error="coverFailed = true"
+        />
         <span
+          v-if="!hasCover"
           class="pointer-events-none absolute -right-2 -top-3 select-none text-[86px] font-semibold leading-none tracking-[-0.06em] opacity-[0.16]"
           :class="palette.ink"
           aria-hidden="true"
@@ -63,7 +86,7 @@ const pending = computed(
           {{ initial }}
         </span>
 
-        <div class="absolute bottom-4 left-4 h-[74px] w-[100px]" aria-hidden="true">
+        <div v-if="!hasCover" class="absolute bottom-4 left-4 h-[74px] w-[100px]" aria-hidden="true">
           <span
             class="absolute inset-0 rotate-[-7deg] rounded-[3px] border border-ink/10 bg-white/45 transition duration-300 group-hover:rotate-[-10deg]"
           />
@@ -77,7 +100,10 @@ const pending = computed(
           </span>
         </div>
 
-        <div class="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
+        <div
+          class="absolute left-3 top-3 flex flex-wrap items-center gap-1.5"
+          :class="hasCover ? 'rounded-md bg-paper/85 px-1 py-0.5 backdrop-blur-sm' : ''"
+        >
           <StatusBadge v-if="pending" :label="reviewLabel" :tone="reviewTone" dot />
           <StatusBadge v-else-if="album.locked" label="已锁定" tone="warning" />
           <StatusBadge v-else-if="album.visibility === 'private'" label="私密" tone="neutral" />

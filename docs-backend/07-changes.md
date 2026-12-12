@@ -46,6 +46,7 @@
 | `GET /api/albums`、`/search` | 返回值结构不变，字段为 `AlbumSummaryDto` | |
 | `GET /api/albums/{id}` | `images[]` 对非 staff、非本人的访问者只含**已过审**图片 | 私有图集里未过审的图不再出现 |
 | `GET /api/albums`、`/search`、`/albums/{id}` | 图集 DTO 新增 `likeCount`、`favoriteCount`、`likedByMe`、`favoritedByMe`，以及 `reviewStatus`、`reviewEditUsed`、`reviewSubmittedAt`、`reviewRound`、`reviewedAt`、`reviewRejectReason` | 老字段不变；统计对未登录访问者恒为 0 / `false` |
+| `GET /api/albums`、`/search`、`/albums/{id}` | 新增 `coverImageId`（摘要与详情），详情另有 `coverImage: AlbumImageDto \| null`；`PATCH /api/albums/{id}` 可用 `coverImageId` 指定/清除封面 | 封面图必须在该图集里；未指定或被移出/删除时回退到第一张已过审图片，没有图片为 `null`；前端当前用 `coverImageId` 拼缩略图 |
 | `POST /api/albums/{id}/review` | 返回 `{ message, approvedImages, rejectedImages, album }` | 按两个计数展示批量结果，不要只读 `message` |
 | `GET /api/users` | 每项为 `UserListItemDto`（没有 `updatedAt` / `deletedAt`），新增 `avatarUrl` | 头像地址不必再手工拼前缀 |
 | `GET /api/users/{id}/public` | 新增 `avatarUrl`（`avatar` 保持 `{ path }` 不变） | |

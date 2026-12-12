@@ -5529,6 +5529,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "coverImageId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "图集封面图片 id；未自定义或封面图已不在图集里时按第一张已过审图片回退，没有可用图片为 null"
+          },
           "imageCount": {
             "type": "number",
             "description": "图集内图片数量"
@@ -5552,6 +5558,7 @@
           "tags",
           "createdAt",
           "updatedAt",
+          "coverImageId",
           "imageCount"
         ]
       },
@@ -5696,6 +5703,22 @@
             "format": "date-time",
             "type": "string"
           },
+          "coverImageId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "图集封面图片 id；未自定义或封面图已不在图集里时按第一张已过审图片回退，没有可用图片为 null"
+          },
+          "coverImage": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AlbumImageDto"
+              }
+            ],
+            "description": "当前生效的封面图片；没有可用图片时为 null"
+          },
           "images": {
             "type": "array",
             "items": {
@@ -5721,6 +5744,8 @@
           "tags",
           "createdAt",
           "updatedAt",
+          "coverImageId",
+          "coverImage",
           "images"
         ]
       },
@@ -6202,6 +6227,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "coverImageId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "封面图片 id，必须是该图集里的图片；传 null 清除自定义封面，展示时回退到第一张已过审图片"
           }
         }
       },
